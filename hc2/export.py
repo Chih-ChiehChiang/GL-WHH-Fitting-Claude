@@ -120,8 +120,10 @@ def fits_residuals_df(fits: list, names: dict | None = None) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
-def fits_result_text(fits: list, names: dict | None = None, ctx: Context | None = None) -> str:
-    """Human-readable fit results: parameters ± 1 sigma, statistics, derived values, warnings."""
+def fits_result_text(fits: list, names: dict | None = None, ctx: Context | None = None,
+                     glossary: bool = True) -> str:
+    """Human-readable fit results: parameters ± 1 sigma (with their names), statistics,
+    derived values, warnings, and (``glossary``) the physical meaning of every parameter."""
     L = []
     if ctx is not None:
         L.append(f"sample: {ctx.sample or '-'}   orientation: "
@@ -139,13 +141,59 @@ def fits_result_text(fits: list, names: dict | None = None, ctx: Context | None 
                  f"{f.rms_T * 1e3:.4g} mK / {f.rms_H * 1e3:.4g} mT, converged = {f.success}")
         for p in f.params:
             e = f.errors.get(p.name, np.nan)
-            L.append(f"  {p.name:6s} = {p.value:.6g} ± {e:.2g} {p.unit}{'  (fixed)' if p.fixed else ''}")
+            L.append(f"  {p.name:6s} = {p.value:.6g} ± {e:.2g} {p.unit}{'  (fixed)' if p.fixed else ''}"
+                     f"   [{m.describe(p.name)[0]}: {m.describe(p.name)[1]}]")
         for k, v in f.derived.items():
             e = f.derived_err.get(k)
             L.append(f"  {k} = {v:.6g}" + (f" ± {e:.2g}" if e is not None and np.isfinite(e) else ""))
         for w in f.warnings:
             L.append(f"  ! {w}")
-    return "\n".join(L).lstrip("\n") + "\n"
+    text = "\n".join(L).lstrip("\n") + "\n"
+    if glossary and fits:
+        text += "\n" + glossary_text(fits)
+    return text
+
+
+def parameter_glossary(fits: list) -> pd.DataFrame:
+    """Name, symbol, unit and physical meaning of every fit parameter and derived quantity
+    of the given fits."""
+    from .fit import DERIVED_INFO
+
+    rows, seen = [], set()
+    for f in fits:
+        m = get_model(f.config.model)
+        for p in f.params:
+            if (m.key, p.name) in seen:
+                continue
+            seen.add((m.key, p.name))
+            sym, full, meaning = m.describe(p.name)
+            rows.append({"model": m.name, "kind": "fit parameter", "parameter": p.name, "symbol": sym,
+                         "unit": p.unit, "name": full, "meaning": meaning})
+    for f in fits:
+        for k in f.derived:
+            if ("derived", k) in seen:
+                continue
+            seen.add(("derived", k))
+            rows.append({"model": "all", "kind": "derived quantity", "parameter": k, "symbol": "", "unit": "",
+                         "name": k, "meaning": DERIVED_INFO.get(k, "")})
+    return pd.DataFrame(rows)
+
+
+def glossary_text(fits: list) -> str:
+    """The parameter glossary as plain text."""
+    g = parameter_glossary(fits)
+    if g.empty:
+        return ""
+    L = ["Parameter meanings", "------------------"]
+    for model, part in g[g["kind"] == "fit parameter"].groupby("model", sort=False):
+        L.append(f"{model}:")
+        for _, r in part.iterrows():
+            unit = f" [{r['unit']}]" if r["unit"] else ""
+            L.append(f"  {r['parameter']} = {r['symbol']}{unit}: {r['name']}. {r['meaning']}".rstrip())
+    L.append("Derived quantities:")
+    for _, r in g[g["kind"] == "derived quantity"].iterrows():
+        L.append(f"  {r['parameter']}: {r['meaning']}")
+    return "\n".join(L) + "\n"
 
 
 def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None, n_points: int | None = None,
@@ -160,6 +208,7 @@ def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None
         z.writestr(f"{pre}_fit_curves_origin.csv", fits_curves_origin_text(fits, names, n_points))
         z.writestr(f"{pre}_fit_residuals.csv", fits_residuals_df(fits, names).to_csv(index=False))
         z.writestr(f"{pre}_fit_results.txt", fits_result_text(fits, names, ctx))
+        z.writestr(f"{pre}_parameter_meanings.csv", parameter_glossary(fits).to_csv(index=False))
         if figures and fits:
             for fmt in formats:
                 z.writestr(f"{pre}_fits.{fmt}",
@@ -351,6 +400,8 @@ def export_all(a: Analysis, outdir: str | Path, figures: bool = True) -> list[Pa
     wcsv(a.kinks, "kinks")
     wcsv(a.artefacts, "artefacts")
     wcsv(fit_params_table(a), "fit_parameters")
+    if a.fits:
+        wcsv(parameter_glossary(a.fits), "parameter_meanings")
     wcsv(fit_curves_table(a), "fit_curves")
     wcsv(residuals_table(a), "fit_residuals")
     p = out / f"{tag}_curves_per_setpoint.zip"

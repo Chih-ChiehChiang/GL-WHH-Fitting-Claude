@@ -25,6 +25,9 @@ GUI (opens http://localhost:8501):
 python -m hc2 gui
 ```
 
+or double-click `start_hc2.bat`. The GUI reloads the `hc2` code by itself when its files
+change, so updates take effect on the next click without restarting.
+
 Batch: every `.csv`/`.dat` file in a folder, with the same settings:
 
 ```powershell
@@ -104,6 +107,25 @@ on T, t(h̄) is the highest root on cooling. Checks in the tests: Hc2(0) = 0.693
 that the Maki relation α = √2 Hc2,orb(0)/Hp with Hp = 1.84 Tc gives 0.533·S, while 0.528·S
 corresponds to Hp = 1.86 Tc. With a large α, Hc2(T) can have a maximum at low T: a fit on T
 is then ill-defined (the program warns), so fit on H or use ODR.
+
+**Fit parameters** (the GUI shows the same text under *ℹ What do the parameters mean?*,
+and every fit export includes a `parameter_meanings.csv` and a glossary in the results text):
+
+| parameter | models | name | physical meaning |
+|---|---|---|---|
+| `Tc` (K) | all | critical temperature | where the fitted Hc2(T) reaches zero, for the chosen criterion (e.g. 50 % Rn) |
+| `H0` (T) | `gl3d` | μ0Hc2(0) | Hc2 at T = 0 from the empirical (1 − t²)/(1 + t²) law; slope at Tc is H0/Tc |
+| `H0` (T) | `gl_lin` | linear extrapolation | GL is linear near Tc; H0 = S·Tc is that line at T = 0 and overestimates Hc2(0) (WHH: 0.693 S Tc); out-of-plane gives ξ∥ = [Φ0/(2π H0)]^½ |
+| `H0` (T) | `gl2d` | μ0Hc2∥(0) | prefactor of the thin-film √(1 − t) law: flux through the cross-section d·ξ reaches ~Φ0, H0 = √12 Φ0/(2π ξ_GL d) |
+| `xi` (nm) | `gl2d_xi`, `gl2d_perp` | ξ_GL(0) | GL coherence length at T = 0 (≈ Cooper-pair size). Out-of-plane: vortex cores overlap at μ0Hc2⊥ = Φ0/(2π ξ²). In-plane: from the Tinkham formula with d fixed. Needs d ≲ ξ |
+| `S` (T/K) | `whh`, `whh_full` | −dμ0Hc2/dT at Tc | sets the orbital limit μ0Hc2,orb(0) = 0.693 S Tc; in the dirty limit ∝ ρn × electronic specific-heat coefficient (larger S → shorter ξ) |
+| `alpha` | `whh_full` | Maki parameter α | spin (Zeeman) vs. orbital pair breaking, α = √2 Hc2,orb(0)/Hp; α ≳ 1 → Pauli-limited Hc2, flattening at low T |
+| `lso` | `whh_full` | spin–orbit scattering λso | λso = 2ħ/(3π kB Tc τso); spin-flip scattering weakens the Pauli limit, raising Hc2(0) back toward the orbital value; needs data well below Tc |
+
+Derived quantities: Hc2(0); the slope S; ξ(0) = [Φ0/(2π μ0Hc2(0))]^½ (ξ∥ out-of-plane,
+√(ξ∥ξ⊥) in-plane); d/ξ (≲ 1: 2D film, ≫ 1: 3D); the BCS Pauli limit μ0Hp = 1.84 T/K × Tc
+and Hc2(0)/Hp (> 1: Pauli limit exceeded, e.g. spin–orbit scattering, strong coupling, Ising or
+unconventional pairing); α = 0.528 S estimated from the slope.
 
 **Fits.** Least squares on T (H taken as exact; default for R(T) points), on H (default for
 R(H) points), or orthogonal distance regression (σ_T, σ_H). Every parameter can be fixed or

@@ -93,6 +93,25 @@ def test_fit_export_helpers(rt):
     assert "reduced chi2" in txt and "Tc" in txt
     z = zipfile.ZipFile(io.BytesIO(fits_zip_bytes(fits, ctx, "s", n_points=50, formats=("png",))))
     assert set(z.namelist()) == {"s_fit_parameters.csv", "s_fit_curves.csv", "s_fit_curves_origin.csv",
-                                 "s_fit_residuals.csv", "s_fit_results.txt", "s_fits.png"}
+                                 "s_fit_residuals.csv", "s_fit_results.txt", "s_fits.png",
+                                 "s_parameter_meanings.csv"}
     ct = curves_table(rt, "Ch2")
     assert len(ct) > 0 and np.allclose(ct["R/Rn"], ct["R (Ohm)"] / ct["Rn (Ohm)"])
+
+
+def test_parameter_meanings(rt):
+    from hc2.export import fits_result_text, parameter_glossary
+    from hc2.fit import DERIVED_INFO
+    from hc2.models import MODELS
+
+    for m in MODELS.values():
+        for n in m.param_names:
+            sym, full, meaning = m.describe(n)
+            assert full and full != n, (m.key, n)
+            if m.available:
+                assert meaning, (m.key, n)
+    g = parameter_glossary(rt.fits)
+    assert (g["meaning"] != "").all()
+    for f in rt.fits:
+        assert set(f.derived) <= set(DERIVED_INFO)
+    assert "Parameter meanings" in fits_result_text(rt.fits)

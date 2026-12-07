@@ -75,6 +75,13 @@ class Context:
         return c
 
 
+TC_INFO = ("Tc", "critical temperature (zero field)",
+           "Temperature at which the fitted Hc2(T) reaches zero, for the chosen criterion (e.g. 50 % Rn). "
+           "It is a fit value, so it can differ slightly from the measured zero-field transition.")
+
+PARAM_INFO_COMMON: dict[str, tuple[str, str, str]] = {"Tc": TC_INFO}
+
+
 class Model:
     key = ""
     name = ""
@@ -82,6 +89,12 @@ class Model:
     orientations = ("in", "out")
     available = True
     param_names: tuple[str, ...] = ()
+    # name -> (symbol, full name, physical meaning)
+    param_info: dict[str, tuple[str, str, str]] = {}
+
+    def describe(self, name: str) -> tuple[str, str, str]:
+        """Symbol, full name and physical meaning of a fit parameter."""
+        return self.param_info.get(name) or PARAM_INFO_COMMON.get(name) or (name, name, "")
 
     def default_params(self, Tc: float, S: float, ctx: Context, Hmax: float | None = None) -> list[Param]:
         raise NotImplementedError
@@ -119,6 +132,10 @@ class GL3D(Model):
     name = "3D GL (empirical)"
     latex = r"H_{c2}(T)=H_0\,\frac{1-t^2}{1+t^2},\quad t=T/T_c"
     param_names = ("Tc", "H0")
+    param_info = {"H0": ("μ0Hc2(0)", "upper critical field at T = 0",
+                         "Field above which superconductivity is destroyed at zero temperature, from the "
+                         "empirical (1 − t²)/(1 + t²) law (a phenomenological fit over the whole T range, "
+                         "not derived from a microscopic theory). Its slope at Tc is H0/Tc.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         return [Param("Tc", Tc, 0.0, 3 * Tc, unit="K", label="T_c"),
@@ -147,6 +164,11 @@ class GLLinear(Model):
     name = "GL linear (near Tc)"
     latex = r"H_{c2}(T)=H_0\,(1-t);\ \ \perp:\ \mu_0H_{c2\perp}=\frac{\Phi_0}{2\pi\xi_\parallel^2}(1-t)"
     param_names = ("Tc", "H0")
+    param_info = {"H0": ("H0 = S·Tc", "linear extrapolation of Hc2 to T = 0",
+                         "GL theory is valid near Tc, where Hc2 is linear in T. H0 is that straight line "
+                         "extended to T = 0, so H0/Tc is the slope S = −dHc2/dT at Tc. H0 overestimates the "
+                         "real Hc2(0) (the WHH theory gives 0.693·S·Tc). For out-of-plane field "
+                         "H0 = Φ0/(2π ξ∥(0)²) gives the in-plane GL coherence length.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         return [Param("Tc", Tc, 0.0, 3 * Tc, unit="K", label="T_c"),
@@ -175,6 +197,11 @@ class GL2D(Model):
              r"H_0=\frac{\sqrt{12}\,\Phi_0}{2\pi\,\xi_{GL}(0)\,d}")
     orientations = ("in",)
     param_names = ("Tc", "H0")
+    param_info = {"H0": ("μ0Hc2∥(0)", "in-plane upper critical field at T = 0",
+                         "Prefactor of the square-root law of a film thinner than the coherence length in a "
+                         "parallel field (Tinkham). Superconductivity is destroyed when the field's flux "
+                         "through the film cross-section d·ξ reaches about one flux quantum: "
+                         "H0 = √12 Φ0/(2π ξ_GL(0) d). With d from the sidebar this gives ξ_GL(0).")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         return [Param("Tc", Tc, 0.0, 3 * Tc, unit="K", label="T_c"),
@@ -205,6 +232,10 @@ class GL2DXi(GL2D):
     latex = (r"\mu_0H_{c2\parallel}(T)=\frac{\sqrt{12}\,\Phi_0}{2\pi\,\xi_{GL}(0)\,d}\,(1-t)^{1/2},"
              r"\ d\ \mathrm{fixed}")
     param_names = ("Tc", "xi")
+    param_info = {"xi": ("ξ_GL(0)", "Ginzburg–Landau coherence length at T = 0",
+                         "Roughly the Cooper-pair size: the shortest length over which the superconducting order can change, "
+                         "extrapolated to T = 0, here from the in-plane 2D (Tinkham) formula with the film "
+                         "thickness d held fixed at the sidebar value. The 2D form needs d ≲ ξ.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         H0 = max(Hmax or S * Tc, 1e-3)
@@ -228,6 +259,11 @@ class GL2DPerp(GLLinear):
     latex = r"\mu_0H_{c2\perp}(T)=\frac{\Phi_0}{2\pi\,\xi_{GL}(0)^2}\,(1-t),\quad t=T/T_c"
     orientations = ("out",)
     param_names = ("Tc", "xi")
+    param_info = {"xi": ("ξ_GL(0)", "in-plane Ginzburg–Landau coherence length at T = 0",
+                         "Size of a vortex core in the film plane, extrapolated to T = 0. In a perpendicular "
+                         "field superconductivity is destroyed when the vortex cores overlap, i.e. when one "
+                         "flux quantum Φ0 threads an area 2π ξ²: μ0Hc2⊥(0) = Φ0/(2π ξ_GL(0)²). The 2D film "
+                         "description assumes d ≲ ξ.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         H0 = max(S * Tc, 1e-3)
@@ -258,6 +294,8 @@ class Angular(Model):
              r"\left(\frac{H_{c2}(\theta)\cos\theta}{H_{c2\parallel}}\right)^2=1")
     available = False
     param_names = ("Hperp", "Hpar")
+    param_info = {"Hperp": ("μ0Hc2⊥", "upper critical field, field perpendicular to the film", ""),
+                  "Hpar": ("μ0Hc2∥", "upper critical field, field parallel to the film", "")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         return [Param("Hperp", 1.0, 0, np.inf, unit="T"), Param("Hpar", 5.0, 0, np.inf, unit="T")]
@@ -374,6 +412,11 @@ class WHH(Model):
     latex = (r"\ln\frac{1}{t}=\psi\!\left(\tfrac12+\frac{\bar h}{2t}\right)-\psi\!\left(\tfrac12\right),\quad "
              r"\bar h=\frac{4}{\pi^2}\frac{H_{c2}}{S\,T_c},\ S=-\left.\frac{dH_{c2}}{dT}\right|_{T_c}")
     param_names = ("Tc", "S")
+    param_info = {"S": ("S", "initial slope −dμ0Hc2/dT at Tc",
+                      "Sets the orbital (vortex) limit of the dirty-limit WHH theory: "
+                      "μ0Hc2,orb(0) = 0.693·S·Tc. In the dirty limit S is proportional to the "
+                      "normal-state resistivity times the electronic specific-heat coefficient, "
+                      "so a larger S means a shorter coherence length.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         return [Param("Tc", Tc, 0.0, 3 * Tc, unit="K", label="T_c"),
@@ -405,6 +448,21 @@ class WHHFull(WHH):
              r"\psi\!\left(\tfrac12+\frac{\bar h+\lambda_{so}/2-i\gamma}{2t}\right)-\psi\!\left(\tfrac12\right),"
              r"\ \gamma=\sqrt{(\alpha\bar h)^2-(\lambda_{so}/2)^2}")
     param_names = ("Tc", "S", "alpha", "lso")
+    param_info = {"S": ("S", "initial slope −dμ0Hc2/dT at Tc",
+                      "Sets the orbital (vortex) limit of the dirty-limit WHH theory: "
+                      "μ0Hc2,orb(0) = 0.693·S·Tc. In the dirty limit S is proportional to the "
+                      "normal-state resistivity times the electronic specific-heat coefficient, "
+                      "so a larger S means a shorter coherence length."),
+                  "alpha": ("α", "Maki parameter (Pauli / spin pair breaking)",
+                            "Strength of spin (Zeeman, Pauli) pair breaking relative to orbital pair breaking: "
+                            "α = √2 μ0Hc2,orb(0)/μ0Hp. α = 0 is the orbital limit; for α ≳ 1 the Zeeman "
+                            "energy limits Hc2, which then lies below the orbital value and flattens at low T. "
+                            "Starting value 0.528·S."),
+                  "lso": ("λso", "spin–orbit scattering parameter",
+                          "λso = 2ħ/(3π kB Tc τso), with τso the spin–orbit scattering time (heavy atoms, "
+                          "surfaces, interfaces). Spin-flip scattering weakens the Pauli limit, so Hc2(0) "
+                          "moves back toward the orbital value as λso grows. Fixed at 0 by default; it can "
+                          "only be fitted with data well below Tc.")}
 
     def default_params(self, Tc, S, ctx, Hmax=None):
         S = max(S, 1e-4)

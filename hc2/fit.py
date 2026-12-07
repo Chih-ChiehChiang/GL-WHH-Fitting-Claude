@@ -295,6 +295,25 @@ def model_curve(model_key: str, p: dict, ctx: Context, n: int = 300) -> pd.DataF
     return pd.DataFrame({"T": T, "H": model.hc2(T, p, ctx)})
 
 
+# derived quantity -> physical meaning
+DERIVED_INFO: dict[str, str] = {
+    "Tc (K)": "Critical temperature at zero field (the fit parameter Tc).",
+    "Hc2(0) (T)": "Upper critical field μ0Hc2 at T → 0 from the fitted curve (evaluated at T = 0.001 Tc).",
+    "S = -dHc2/dT|Tc (T/K)": "Initial slope of Hc2(T) at Tc. Infinite for the 2D in-plane square-root law.",
+    "xi(0) (nm)": "GL coherence length from ξ = [Φ0/(2π μ0Hc2(0))]^½. Field out of plane: ξ∥, the coherence "
+                  "length in the film plane. Field in plane: √(ξ∥ξ⊥), mixing in-plane and out-of-plane lengths.",
+    "xi_GL(0) 2D (nm)": "GL coherence length at T = 0 from the 2D thin-film formula.",
+    "d/xi": "Film thickness d (sidebar) over the coherence length. d/ξ ≲ 1: 2D (thin-film) superconductor; "
+            "d/ξ ≫ 1: 3D, where the 2D formulas do not apply.",
+    "Hp = 1.84 Tc (T)": "BCS Pauli (Clogston–Chandrasekhar) limit μ0Hp = 1.84 T/K × Tc: the field at which the "
+                        "spin (Zeeman) energy breaks Cooper pairs, for weak coupling and g = 2.",
+    "Hc2(0)/Hp": "Upper critical field over the Pauli limit. ≈ 1 or below: consistent with Pauli limiting; "
+                 "> 1: Pauli limit exceeded (e.g. spin–orbit scattering, strong coupling, Ising or unconventional "
+                 "pairing).",
+    "alpha from 0.528 S": "Maki parameter estimated from the slope, α = 0.528·S [T/K]; compare with a fitted α.",
+}
+
+
 def _derived_values(model, p: dict, ctx: Context) -> dict[str, float]:
     hc0 = model.hc2_zero(p, ctx)
     S = model.slope_at_tc(p, ctx)

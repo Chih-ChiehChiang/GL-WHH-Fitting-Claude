@@ -18,11 +18,36 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
+
+def _refresh_hc2() -> bool:
+    """Streamlit re-runs this script on every interaction but keeps imported packages in
+    memory. If a file of the hc2 package (or plotly_views) changed since it was imported,
+    drop the old modules so the imports below load the current code. Returns True if so."""
+    import time
+
+    files = list((ROOT / "hc2").glob("*.py")) + [Path(__file__).resolve().parent / "plotly_views.py"]
+    newest = max(p.stat().st_mtime for p in files)
+    pkg = sys.modules.get("hc2")
+    stale = pkg is not None and newest > getattr(pkg, "_loaded_at", 0.0)
+    if stale:
+        for name in [n for n in sys.modules if n == "hc2" or n.startswith("hc2.") or n == "plotly_views"]:
+            del sys.modules[name]
+        st.cache_data.clear()
+    t0 = time.time()
+    import hc2
+
+    if not hasattr(hc2, "_loaded_at"):
+        hc2._loaded_at = t0
+    return stale
+
+
+_HC2_RELOADED = _refresh_hc2()
+
 import plotly_views as pv  # noqa: E402
 from hc2 import export as ex  # noqa: E402
 from hc2 import plotting  # noqa: E402
 from hc2.criteria import ZERO_LABEL, abs_label, frac_label  # noqa: E402
-from hc2.fit import FitConfig, anisotropy, auto_params, fit, select_points  # noqa: E402
+from hc2.fit import DERIVED_INFO, FitConfig, anisotropy, auto_params, fit, select_points  # noqa: E402
 from hc2.io import default_tag, list_data_files  # noqa: E402
 from hc2.models import MODELS, Context, Param, get_model  # noqa: E402
 from hc2.normal import RN_METHODS, RnSettings  # noqa: E402
@@ -34,6 +59,11 @@ st.set_page_config(page_title="Hc2 analysis", layout="wide")
 ss = st.session_state
 if "settings" not in ss:
     ss.settings = Settings()
+elif _HC2_RELOADED:
+    # rebuild the stored objects with the reloaded classes (keeps every setting)
+    ss.settings = Settings.from_json(ss.settings.to_json())
+    ss.pins = []
+    st.toast("Program files changed: reloaded the analysis code.")
 ss.setdefault("dirty", False)
 ss.setdefault("fit_live", set())  # fits refitted automatically after the first Fit press
 ss.setdefault("pins", [])
@@ -517,14 +547,19 @@ with tabs[4]:
         col = OKABE_ITO[i % len(OKABE_ITO)]
         with st.expander(f"{m.name}", expanded=True):
             st.latex(m.latex)
+            with st.popover("ℹ What do the parameters mean?"):
+                for pn in m.param_names:
+                    sym, full, meaning = m.describe(pn)
+                    st.markdown(f"**{pn}**" + (f" ({sym})" if sym != pn else "") + f" — *{full}*. {meaning}")
             w = m.applicability(ctx)
             if w:
                 st.warning(w)
             df = pd.DataFrame([{"parameter": p.name, "value": p.value, "fixed": p.fixed,
                                 "lower": p.lo if np.isfinite(p.lo) else None,
-                                "upper": p.hi if np.isfinite(p.hi) else None, "unit": p.unit} for p in cfg.params])
+                                "upper": p.hi if np.isfinite(p.hi) else None, "unit": p.unit,
+                                "name": m.describe(p.name)[1]} for p in cfg.params])
             ekey = f"w_par_{cfg.key}_{ss.get('par_gen', 0)}"
-            ed = st.data_editor(df, hide_index=True, disabled=["parameter", "unit"], key=ekey,
+            ed = st.data_editor(df, hide_index=True, disabled=["parameter", "unit", "name"], key=ekey,
                                 column_config={"value": st.column_config.NumberColumn(format="%.5g"),
                                                "lower": st.column_config.NumberColumn(format="%.5g"),
                                                "upper": st.column_config.NumberColumn(format="%.5g")})
@@ -557,11 +592,14 @@ with tabs[4]:
                                     "orientation": ctx.orientation, "d": ctx.d_nm, "result": r})
                     st.toast("Pinned.")
                 rows = [{"parameter": p.name, "value": p.value, "± 1σ": r.errors.get(p.name, np.nan),
-                         "unit": p.unit, "fixed": p.fixed} for p in r.params]
+                         "unit": p.unit, "fixed": p.fixed, "name": m.describe(p.name)[1]} for p in r.params]
                 st.dataframe(pd.DataFrame(rows), hide_index=True)
-                d = pd.DataFrame([{"quantity": k, "value": v, "± 1σ": r.derived_err.get(k, np.nan)}
-                                  for k, v in r.derived.items()])
+                d = pd.DataFrame([{"quantity": k, "value": v, "± 1σ": r.derived_err.get(k, np.nan),
+                                   "meaning": DERIVED_INFO.get(k, "")} for k, v in r.derived.items()])
                 st.dataframe(d, hide_index=True)
+                with st.popover("ℹ What do the derived quantities mean?"):
+                    for k in r.derived:
+                        st.markdown(f"**{k}** — {DERIVED_INFO.get(k, '')}")
                 st.caption(f"n = {r.n}, dof = {r.dof}, reduced χ² = {r.chi2_red:.3g}, RMS residual "
                            f"{r.rms_T * 1e3:.3g} mK / {r.rms_H * 1e3:.3g} mT · {r.message}")
                 for wmsg in r.warnings:
@@ -626,6 +664,9 @@ with tabs[4]:
                 save_widget("Fit curves of all models (CSV, long format)",
                             lambda: ex.fits_curves_df(fl, names, npts).to_csv(index=False),
                             f"{fbase}_fit_curves.csv", "fca")
+                save_widget("Parameter names and meanings (CSV)",
+                            lambda: ex.parameter_glossary(fl).to_csv(index=False),
+                            f"{fbase}_parameter_meanings.csv", "fg")
                 save_widget("Points + fit curves for Origin (CSV, column pairs)",
                             lambda: ex.fits_curves_origin_text(fl, names, npts),
                             f"{fbase}_fit_curves_origin.csv", "fco")
