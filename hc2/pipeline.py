@@ -9,6 +9,7 @@ import pandas as pd
 
 from . import artefacts as _art
 from . import criteria as _crit
+from . import errors as _err
 from . import kinks as _kinks
 from .blocks import BlockResult, Curve, block_table, build_curves, detect_blocks
 from .fit import FitConfig, FitResult, fit
@@ -76,6 +77,8 @@ def analyse_data(data: PPMSData, settings: Settings | None = None, do_fits: bool
     kp = _kinks.kink_points(kinks, names)
     if len(kp):
         points = pd.concat([points, kp], ignore_index=True)
+    # error bars: the parts are always computed; the settings combine them (cheap to redo)
+    points = _err.apply(_err.components(points, curves, rn, floors), s.errors)
     arte = _art.check_all(curves, s.artefacts.get("exc_rel_tol", 0.01), s.artefacts.get("t_tol", 0.02))
     a = Analysis(data=data, settings=s, blocks=br, block_table=bt, curves=curves, rn=rn, floors=floors,
                  criteria=crit_table, points=points, kinks=kinks, artefacts=arte)

@@ -198,9 +198,9 @@ def plot_curves(analysis, channel: str, size: str = "single", normalized: bool =
 
 def plot_ht(points: pd.DataFrame, criteria: list[str] | None = None, channels: list[str] | None = None,
             size: str = "single", channel_names: dict | None = None, hp_tc: float | None = None, ax=None,
-            fig_style: dict | None = None):
+            fig_style: dict | None = None, error_bars: bool = False):
     """H-T phase diagram: x = T, y = mu0 H (T). Marker shape = source, colour = criterion,
-    fill style = channel."""
+    fill style = channel. ``error_bars``: draw sigma_T and sigma_H of each point."""
     channel_names = channel_names or {}
     p = points
     if criteria:
@@ -222,6 +222,8 @@ def plot_ht(points: pd.DataFrame, criteria: list[str] | None = None, channels: l
                     if q.empty:
                         continue
                     col = OKABE_ITO[ci % len(OKABE_ITO)]
+                    if error_bars:
+                        _errorbars(ax, q, col)
                     ax.plot(q["T"], q["H"], ls="none", marker=mk, color=col, mec=col,
                             fillstyle=CHANNEL_FILL[hi % len(CHANNEL_FILL)],
                             label=f"{channel_names.get(ch, ch)} {crit} ({src})")
@@ -239,8 +241,20 @@ def plot_ht(points: pd.DataFrame, criteria: list[str] | None = None, channels: l
     return fig
 
 
+def _errorbars(ax, q: pd.DataFrame, color, zorder: float = 1.5) -> None:
+    """Error bars (sigma_T horizontal, sigma_H vertical) under the markers of ``q``."""
+    if "sigma_T" not in q or "sigma_H" not in q or q.empty:
+        return
+    xe = q["sigma_T"].fillna(0).to_numpy(float)
+    ye = q["sigma_H"].fillna(0).to_numpy(float)
+    if not (xe.any() or ye.any()):
+        return
+    ax.errorbar(q["T"], q["H"], xerr=xe if xe.any() else None, yerr=ye if ye.any() else None, fmt="none",
+                ecolor=color, elinewidth=0.5, capsize=1.2, capthick=0.5, zorder=zorder)
+
+
 def plot_fits(fits: list, size: str = "single", show_hp: bool = True, panel: str = "both",
-              channel_names: dict | None = None, fig_style: dict | None = None):
+              channel_names: dict | None = None, fig_style: dict | None = None, error_bars: bool = False):
     """Data + fit curves extrapolated to T = 0, and a residual panel (T_data - T_fit vs H).
 
     Colour = model (Okabe-Ito), line style = criterion. ``panel``: "both", "main" or "resid".
@@ -268,6 +282,8 @@ def plot_fits(fits: list, size: str = "single", show_hp: bool = True, panel: str
                     seen_pts.add(key)
                     u = pts[pts["used"]]
                     x = pts[~pts["used"]]
+                    if error_bars:
+                        _errorbars(ax, u, "0.35")
                     ax.plot(u["T"], u["H"], ls="none", marker="o", mfc="none", mec="k", ms=3.5, mew=0.7)
                     if len(x):
                         ax.plot(x["T"], x["H"], ls="none", marker="x", color="0.6", ms=3.5)
@@ -277,6 +293,9 @@ def plot_fits(fits: list, size: str = "single", show_hp: bool = True, panel: str
                 ax.plot(f.curve["T"], f.curve["H"], color=col, ls=ls, label=lab)
             if panel in ("both", "resid"):
                 u = pts[pts["used"]]
+                if error_bars and "sigma_T" in u and u["sigma_T"].fillna(0).any():
+                    axr.errorbar(u["H"], u["T_resid"] * 1e3, yerr=u["sigma_T"].fillna(0) * 1e3, fmt="none",
+                                 ecolor=col, elinewidth=0.5, capsize=1.0, capthick=0.5, alpha=0.7)
                 axr.plot(u["H"], u["T_resid"] * 1e3, ls="none", marker="o", ms=2.5, color=col)
         if panel in ("both", "main"):
             hmax = max([float(np.nanmax(f.curve["H"])) for f in fits] + [float(np.nanmax(f.points["H"])) for f in fits]

@@ -97,6 +97,34 @@ direction (`sym-inc`, `sym-dec`).
 * **Checks** (flagged, never hidden): criteria in the wrong order (T90 > T50 > T0 expected);
   T_c not decreasing with H (or H_c2 not decreasing with T).
 
+## Error bars of the H–T points
+
+Every H–T point gets an uncertainty σ_T (K) and σ_H (T), from independent 1σ parts added in
+quadrature (columns `e_interp`, `e_noise`, `e_rn`, `e_fixed`, `e_branch` and the results
+`sigma_T`, `sigma_H` in the points table and every export):
+
+| part | estimate |
+|---|---|
+| interp | the crossing is interpolated linearly between two points Δx apart; error = shift to the crossing of a quadratic through the 4 nearest points (curvature of R), at most Δx/√12. Kinks: Δx/√12 |
+| noise | resistance noise σ_R / \|dR/dx\| at the crossing; σ_R is the point-to-point noise of the normal state (median absolute deviation of second differences, so the transition does not inflate it), or the noise-floor sd for R = 0 |
+| rn | f·Rn criteria: the noise of Rn moves the level by f·σ_R, so the crossing by f·σ_R / \|dR/dx\| (zero for absolute levels, R = 0, kinks and a typed Rn) |
+| fixed | standard deviation of the fixed variable during the sweep (H during R(T), T during R(H)) |
+| branch | half the cooling–warming (or up–down) difference at the same setpoint: thermal lag or hysteresis. Off by default |
+
+The swept-variable parts make σ of the swept variable (T for R(T), H for R(H)); *fixed* makes σ
+of the other. Under *Error bars of the H–T points* (H–T diagram tab) you choose the parts, add
+a systematic error in quadrature (e.g. thermometer calibration), multiply by a coverage
+factor (2 = 95 %), set a minimum, or use the same σ for every point. The **recommended**
+values (default parts, 1σ) are listed per channel and criterion, with the largest part; *Use
+recommended* returns to them. Pasted points can bring their own σ columns.
+
+*Show error bars* draws them on the H–T diagram, the fit plot and residuals, and on the
+publication figures; the Origin files get σ columns. *Weight fit by error bars* divides each
+residual by its σ (σ_T for fits on T, σ_H on H, both for ODR); the reduced χ² then tests the
+error bars: √χ²_red ≈ 1 means they match the scatter, and the GUI offers to scale them by
+√χ²_red (the recommended coverage factor from that fit). On the synthetic data the default
+estimate gives χ²_red ≈ 0.7–1.6 for criteria where the model fits.
+
 ## Models (t = T/Tc, Φ0 = 2.0678×10⁻¹⁵ Wb, μ0H in T)
 
 | key | model |
@@ -137,7 +165,8 @@ and Hc2(0)/Hp (> 1: Pauli limit exceeded, e.g. spin–orbit scattering, strong c
 unconventional pairing); α = 0.528 S estimated from the slope.
 
 **Fits.** Least squares on T (H taken as exact; default for R(T) points), on H (default for
-R(H) points), or orthogonal distance regression (σ_T, σ_H). Every parameter can be fixed or
+R(H) points), or orthogonal distance regression (σ_T, σ_H), each optionally weighted by the
+points' error bars (see above). Every parameter can be fixed or
 free and bounded. Starting values: Tc from the lowest-field point, S from a straight line
 above a small field, H0 = S·Tc. The report gives parameters ± 1σ (covariance scaled by the
 reduced χ²), reduced χ², RMS residuals in K and T, Hc2(0), −dHc2/dT|Tc, ξ(0) = [Φ0/(2π
@@ -231,7 +260,7 @@ limit. The **Export** tab writes everything at once, for all enabled fits.
 ## Layout
 
 ```
-hc2/            package: io, blocks, normal, criteria, models, fit, kinks, artefacts,
+hc2/            package: io, blocks, normal, criteria, errors, models, fit, kinks, artefacts,
                 plotting, export, session, pipeline, synth, __main__ (CLI)
 app/            Streamlit GUI (hc2_app.py) and its Plotly views
 tests/          pytest, synthetic data only

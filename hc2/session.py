@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .blocks import BlockSettings
 from .criteria import CriteriaSettings
+from .errors import ErrorSettings
 from .fit import FitConfig
 from .kinks import KinkSettings
 from .models import Context
@@ -37,6 +38,7 @@ class Settings:
     criteria: CriteriaSettings = field(default_factory=CriteriaSettings)
     context: Context = field(default_factory=Context)
     kinks: KinkSettings = field(default_factory=KinkSettings)
+    errors: ErrorSettings = field(default_factory=ErrorSettings)  # error bars of the H-T points
     fits: list[FitConfig] = field(default_factory=list)
     auto_fit: dict = field(default_factory=_default_auto_fit)
     plot: dict = field(default_factory=_default_plot)
@@ -58,6 +60,7 @@ class Settings:
             "criteria": self.criteria.to_dict(),
             "context": self.context.to_dict(),
             "kinks": self.kinks.to_dict(),
+            "errors": self.errors.to_dict(),
             "fits": [f.to_dict() for f in self.fits],
             "auto_fit": dict(self.auto_fit),
             "plot": dict(self.plot),
@@ -77,6 +80,7 @@ class Settings:
         s.criteria = CriteriaSettings.from_dict(d.get("criteria"))
         s.context = Context.from_dict(d.get("context"))
         s.kinks = KinkSettings.from_dict(d.get("kinks"))
+        s.errors = ErrorSettings.from_dict(d.get("errors"))
         s.fits = [FitConfig.from_dict(f) for f in d.get("fits", [])]
         s.auto_fit = {**_default_auto_fit(), **d.get("auto_fit", {})}
         s.plot = {**_default_plot(), **d.get("plot", {})}

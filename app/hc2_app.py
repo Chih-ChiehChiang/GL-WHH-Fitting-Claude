@@ -52,6 +52,7 @@ from hc2 import plotting  # noqa: E402
 from hc2.criteria import ZERO_LABEL, abs_label, frac_label  # noqa: E402
 from hc2.fit import DERIVED_INFO, FitConfig, anisotropy, auto_params, fit, select_points  # noqa: E402
 from hc2 import kinks as kinks_mod  # noqa: E402
+from hc2 import errors as err_mod  # noqa: E402
 from hc2.io import FIELD_UNITS, TEMP_UNITS, default_tag, list_data_files, parse_text_table, points_from_table  # noqa: E402
 from hc2.models import MODELS, Context, Param, get_model  # noqa: E402
 from hc2.normal import RN_METHODS, RnSettings  # noqa: E402
@@ -114,7 +115,7 @@ def parse_floats(text: str) -> list[float]:
 
 def base_json(s: Settings) -> str:
     d = s.to_dict()
-    for k in ("fits", "plot", "export", "auto_fit", "context", "tag"):
+    for k in ("fits", "plot", "export", "auto_fit", "context", "tag", "errors"):
         d.pop(k, None)
     return json.dumps(d, sort_keys=True)
 
@@ -126,9 +127,10 @@ def base_analysis(path: str, mtime: float, settings_json: str) -> Analysis:
 
 
 @st.cache_data(show_spinner="Fitting ...", max_entries=512)
-def fit_cached(path: str, mtime: float, settings_json: str, cfg_json: str, ctx_json: str):
+def fit_cached(path: str, mtime: float, settings_json: str, cfg_json: str, ctx_json: str, errors_json: str):
     a = base_analysis(path, mtime, settings_json)
-    return fit(a.points, FitConfig.from_dict(json.loads(cfg_json)), Context.from_dict(json.loads(ctx_json)))
+    pts = err_mod.apply(a.points, err_mod.ErrorSettings.from_dict(json.loads(errors_json)))
+    return fit(pts, FitConfig.from_dict(json.loads(cfg_json)), Context.from_dict(json.loads(ctx_json)))
 
 
 @st.cache_data(show_spinner="Fitting ...", max_entries=256)
@@ -274,6 +276,86 @@ def fig_downloads(make_fig, base_name: str, key: str) -> None:
         st.toast(f"Saved {base_name} to {p.parent}")
 
 
+def errors_json() -> str:
+    return json.dumps(S.errors.to_dict(), sort_keys=True)
+
+
+def error_bar_toggle(container, where: str) -> bool:
+    """'Show error bars' checkbox; one setting shared by every plot (the key follows the value,
+    so several of these checkboxes never undo each other)."""
+    v = bool(S.plot.get("error_bars", False))
+    new = container.checkbox("Show error bars", v, key=f"w_eb_{where}_{v}",
+                             help="Draw ±σ_T and ±σ_H of every point on the plots and on the publication figures. "
+                                  "The size of the error bars is set under 'Error bars of the H–T points'.")
+    if new != v:
+        S.plot["error_bars"] = new
+        ss.dirty = True
+    return new
+
+
+def error_controls(points: pd.DataFrame, key: str, given: bool = False) -> None:
+    """Settings that turn the estimated parts into error bars, and the recommended values.
+    ``given``: the points carry their own errors (pasted columns)."""
+    e = S.errors
+    EH = err_mod.ERROR_PARAM_HELP
+    gen = ss.get("err_gen", 0)
+    k = f"w_err_{key}_{gen}"
+    modes = ["estimate", "fixed", "none"]
+    c1, c2, c3 = st.columns([1, 3, 1])
+    sync(e, "mode", c1.radio("Error bars", modes, index=modes.index(e.mode), key=f"{k}_m", help=EH["mode"],
+                             format_func={"estimate": "estimated from the data" if not given else
+                                          "pasted errors (+ settings)", "fixed": "same for every point",
+                                          "none": "none"}.get))
+    if e.mode == "estimate":
+        if not given:
+            comps = c2.multiselect("Parts to include", list(err_mod.COMPONENTS), default=e.components,
+                                   key=f"{k}_c", help=EH["components"])
+            sync(e, "components", list(comps))
+        sync(e, "scale", float(c3.number_input("Coverage factor (×σ)", 0.01, 100.0, float(e.scale), step=0.5,
+                                               key=f"{k}_s", help=EH["scale"])))
+        c1, c2, c3, c4 = st.columns(4)
+        sync(e, "sys_T", float(c1.number_input("+ systematic σ_T (K)", 0.0, None, float(e.sys_T), step=0.005,
+                                               format="%.4f", key=f"{k}_sT", help=EH["sys_T"])))
+        sync(e, "sys_H", float(c2.number_input("+ systematic σ_H (T)", 0.0, None, float(e.sys_H), step=0.005,
+                                               format="%.4f", key=f"{k}_sH", help=EH["sys_H"])))
+        sync(e, "min_T", float(c3.number_input("minimum σ_T (K)", 0.0, None, float(e.min_T), step=0.005,
+                                               format="%.4f", key=f"{k}_mT", help=EH["min_T"])))
+        sync(e, "min_H", float(c4.number_input("minimum σ_H (T)", 0.0, None, float(e.min_H), step=0.005,
+                                               format="%.4f", key=f"{k}_mH", help=EH["min_H"])))
+    elif e.mode == "fixed":
+        sync(e, "fixed_T", float(c2.number_input("σ_T of every point (K)", 0.0, None, float(e.fixed_T), step=0.005,
+                                                 format="%.4f", key=f"{k}_fT", help=EH["fixed_T"])))
+        sync(e, "fixed_H", float(c3.number_input("σ_H of every point (T)", 0.0, None, float(e.fixed_H), step=0.005,
+                                                 format="%.4f", key=f"{k}_fH", help=EH["fixed_H"])))
+    with st.popover("ℹ How the error of each point is estimated"):
+        st.markdown("Each H–T point is a crossing (or kink) found on one curve. Its error is built from "
+                    "independent parts, added in quadrature (1σ each):")
+        for c, txt in err_mod.COMPONENTS.items():
+            st.markdown(f"- **{c}** — {txt}")
+        st.markdown("The parts in the swept variable (T for R(T), H for R(H)) make σ of that variable; *fixed* "
+                    "makes σ of the other one. Then a systematic part is added in quadrature, the total is "
+                    "multiplied by the coverage factor and raised to the minimum.\n\n"
+                    "**Recommended**: the default parts (interp, noise, rn, fixed) at 1σ. After a fit weighted by "
+                    "the error bars, a reduced χ² near 1 means the error bars match the scatter of the points; "
+                    "the Fits tab then suggests a factor.")
+    if not given:
+        rec = err_mod.recommend(points, names)
+        if len(rec):
+            st.markdown("**Recommended error bars** (default parts, 1σ; median and 10–90 % range over the points)")
+            st.dataframe(rec, hide_index=True)
+    c1, c2 = st.columns([1, 3])
+    if c1.button("Use recommended", key=f"err_rec_{key}", disabled=S.errors.is_default(),
+                 help="Back to the default: estimated from the data, parts interpolation + noise + Rn + fixed, 1σ, "
+                      "no systematic part or minimum."):
+        S.errors = err_mod.ErrorSettings()
+        ss.err_gen = gen + 1
+        ss.dirty = True
+    shown = points
+    if err_mod.has_errors(shown):
+        c2.caption(f"Now: σ_T median {1e3 * np.nanmedian(shown[err_mod.SIG_T]):.3g} mK, "
+                   f"σ_H median {1e3 * np.nanmedian(shown[err_mod.SIG_H]):.3g} mT over {len(shown)} points.")
+
+
 def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one, sources=("both", "RT", "RH"),
                store=None, crit_label: str = "Criterion (points to fit)") -> None:
     """The fitting page: choose points and models, edit starting values, fit, exclude points,
@@ -307,10 +389,29 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
     br_opts = sorted(pts_all["branch"].unique().tolist())
     fbr = c6.multiselect("Branches", br_opts, default=g0.branches or br_opts, key=f"w_fit_br_{fch}_{fcrit}_{fsrc}")
     sT, sH = g0.sigma_T, g0.sigma_H
-    if mode == "ODR":
-        c1, c2, _ = st.columns([1, 1, 4])
-        sT = float(c1.number_input("σ_T (K)", value=float(g0.sigma_T), format="%.4f", key=f"w_fit_sT_{fch}"))
-        sH = float(c2.number_input("σ_H (T)", value=float(g0.sigma_H), format="%.4f", key=f"w_fit_sH_{fch}"))
+    have_err = err_mod.has_errors(pts_all)
+    c1, c2 = st.columns(2)
+    show_eb = error_bar_toggle(c1, "fit")
+    weighted = c2.checkbox("Weight fit by error bars", g0.weighted, key=f"w_fit_w_{fch}_{fcrit}_{fsrc}",
+                           disabled=not have_err,
+                           help="Divide each residual by the point's own error bar (σ_T when fitting on temperature, "
+                                "σ_H on field, both for ODR). Points with small errors then count more, and the reduced "
+                                "χ² tells whether the error bars match the scatter (≈ 1).")
+    if mode == "ODR" and not weighted:
+        c3, c4, _ = st.columns([1, 1, 2])
+        sT = float(c3.number_input("σ_T (K)", value=float(g0.sigma_T), format="%.4f", key=f"w_fit_sT_{fch}",
+                                   help="ODR scale of the temperature errors (the same for every point)"))
+        sH = float(c4.number_input("σ_H (T)", value=float(g0.sigma_H), format="%.4f", key=f"w_fit_sH_{fch}",
+                                   help="ODR scale of the field errors (the same for every point)"))
+    if have_err:
+        med_T = 1e3 * float(np.nanmedian(pts_all[err_mod.SIG_T]))
+        med_H = 1e3 * float(np.nanmedian(pts_all[err_mod.SIG_H]))
+    where = "in the H–T diagram tab" if len(sources) > 1 else "above"
+    if have_err:
+        st.caption(f"Error bars of these points: median σ_T = {med_T:.3g} mK, σ_H = {med_H:.3g} mT "
+                   f"(set them under 'Error bars of the H–T points' {where}).")
+    else:
+        st.caption(f"These points have no error bars (set them under 'Error bars of the H–T points' {where}).")
 
     # rebuild the group: one config per selected model, shared options
     new_group = []
@@ -319,6 +420,7 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
         old = next((f for f in group if f.model == mk), None)
         cfg = FitConfig(channel=fch, criterion=fcrit, model=mk, source=fsrc,
                         branches=None if set(fbr) == set(br_opts) else list(fbr), mode=mode, sigma_T=sT, sigma_H=sH,
+                        weighted=bool(weighted and have_err),
                         Hmin=Hmin, Hmax=Hmax, Tmin=Tmin, Tmax=Tmax, excluded=excluded,
                         params=None if old is None else old.params)
         if cfg.params is None:
@@ -394,8 +496,29 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
                 with st.popover("ℹ What do the derived quantities mean?"):
                     for k in r.derived:
                         st.markdown(f"**{k}** — {DERIVED_INFO.get(k, '')}")
-                st.caption(f"n = {r.n}, dof = {r.dof}, reduced χ² = {r.chi2_red:.3g}, RMS residual "
+                st.caption(f"n = {r.n}, dof = {r.dof}, reduced χ² = {r.chi2_red:.3g}"
+                           f"{' (weighted by the error bars)' if cfg.weighted else ''}, RMS residual "
                            f"{r.rms_T * 1e3:.3g} mK / {r.rms_H * 1e3:.3g} mT · {r.message}")
+                if cfg.weighted and r.dof > 0:
+                    f_ = err_mod.scale_hint(r.chi2_red)
+                    if np.isfinite(f_):
+                        verdict = ("the error bars match the scatter" if 0.7 <= f_ <= 1.4 else
+                                   "the error bars are smaller than the scatter" if f_ > 1.4 else
+                                   "the error bars are larger than the scatter")
+                        c1_, c2_ = st.columns([3, 1])
+                        c1_.info(f"√χ²_red = {f_:.2g}: {verdict}. Error bars × {f_:.2g} would give χ²_red = 1 "
+                                 "(recommended coverage factor from this fit; parameter errors are already scaled "
+                                 "by √χ²_red).")
+                        if S.errors.mode != "none" and not 0.95 <= f_ <= 1.05:
+                            if c2_.button(f"Scale error bars × {f_:.2g}", key=f"esc_{cfg.key}",
+                                          help="Multiply the coverage factor (or the fixed errors) by this factor"):
+                                if S.errors.mode == "fixed":
+                                    S.errors.fixed_T *= f_
+                                    S.errors.fixed_H *= f_
+                                else:
+                                    S.errors.scale = float(S.errors.scale * f_)
+                                ss.err_gen = ss.get("err_gen", 0) + 1
+                                ss.dirty = True
                 for wmsg in r.warnings:
                     st.warning(wmsg)
                 mb = f"{fbase}_{cfg.model}"
@@ -417,10 +540,11 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
                 ss.dirty = True
 
     with plot_slot:
-        ev = st.plotly_chart(theme=None, figure_or_data=pv.fit_figure(pts, use, previews, results), key="fit_plot", on_select="rerun",
-                             selection_mode=("points", "box", "lasso"))
-        sel = [p.get("customdata") for p in (ev.selection.points if ev and ev.selection else [])
-               if p.get("customdata")]
+        ev = st.plotly_chart(theme=None, figure_or_data=pv.fit_figure(pts, use, previews, results, error_bars=show_eb),
+                             key="fit_plot", on_select="rerun", selection_mode=("points", "box", "lasso"))
+        sel = [cd[0] if isinstance(cd, (list, tuple)) else cd
+               for cd in (p.get("customdata") for p in (ev.selection.points if ev and ev.selection else []))
+               if cd]
         c1, c2, c3, c4 = st.columns([1, 1, 1, 3])
         if c1.button(f"Exclude selected ({len(sel)})", key="excl", disabled=not sel):
             for cfg in new_group:
@@ -437,7 +561,7 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
         c4.caption("Click a point to select it (shift+click for more), or pick Box / Lasso select in the "
                    "plot toolbar; then exclude or include them.")
         if results:
-            st.plotly_chart(theme=None, figure_or_data=pv.residual_figure(results), key="resid_plot")
+            st.plotly_chart(theme=None, figure_or_data=pv.residual_figure(results, error_bars=show_eb), key="resid_plot")
         if results:
             fl = [r for *_, r in results]
             with st.expander(f"Export fits ({len(fl)} model{'s' if len(fl) > 1 else ''}: curves, parameters, results)",
@@ -451,7 +575,7 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
                                                       formats=S.export.get("formats", ["png", "pdf", "svg"]),
                                                       dpi=int(S.export.get("dpi", 400)),
                                                       fig_style=S.plot.get("fig_styles", {}).get(
-                                                          style_key(f"{fbase}_fits"))),
+                                                          style_key(f"{fbase}_fits")), error_bars=show_eb),
                             f"{fbase}_fits.zip", "fz")
                 save_widget("Fit results (text)", lambda: ex.fits_result_text(fl, names, ctx),
                             f"{fbase}_fit_results.txt", "ft")
@@ -471,7 +595,8 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
                     st.code(ex.fits_result_text(fl, names, ctx), language=None)
             with st.expander("Publication figure"):
                 fig_downloads(lambda fs=None: plotting.plot_fits(fl, S.plot.get("size", "single"),
-                                                                 channel_names=names, fig_style=fs),
+                                                                 channel_names=names, fig_style=fs,
+                                                                 error_bars=show_eb),
                               f"{fbase}_fits", f"fits_{fch}_{fcrit}")
 
     with st.expander(f"Anisotropy (pinned fits: {len(ss.pins)})"):
@@ -586,7 +711,15 @@ if paste_mode:
     gcol = c5.selectbox("Group column (optional)", ["(none)"] + others, key="w_p_g",
                         help="e.g. a criterion or sample name: each group is fitted separately")
     gcol = None if gcol == "(none)" else gcol
-    pts = points_from_table(tbl, tcol, hcol, tunit, hunit, gcol, tag)
+    num_others = ["(none)"] + [c for c in num_cols if c not in (tcol, hcol)]
+    c1, c2, _ = st.columns([1, 1, 3])
+    tecol = c1.selectbox("σ_T column (optional)", num_others, key="w_p_te",
+                         help="Error of each temperature, in the T unit chosen above")
+    hecol = c2.selectbox("σ_H column (optional)", num_others, key="w_p_he",
+                         help="Error of each field, in the field unit chosen above")
+    tecol = None if tecol == "(none)" else tecol
+    hecol = None if hecol == "(none)" else hecol
+    pts = err_mod.apply(points_from_table(tbl, tcol, hcol, tunit, hunit, gcol, tag, tecol, hecol), S.errors)
     if tcol == hcol:
         st.error("Choose different columns for temperature and field.")
         st.stop()
@@ -594,9 +727,15 @@ if paste_mode:
         st.error("Fewer than two complete (T, H) rows.")
         st.stop()
     with st.expander(f"{len(pts)} points read ({len(tbl) - len(pts)} rows skipped: empty or not numbers)"):
-        st.dataframe(pts[["criterion", "T", "H", "point_id"]].rename(
-            columns={"criterion": "group", "T": "T (K)", "H": "μ0H (T)"}), hide_index=True)
+        st.dataframe(pts[["criterion", "T", "H", "sigma_T", "sigma_H", "point_id"]].rename(
+            columns={"criterion": "group", "T": "T (K)", "H": "μ0H (T)", "sigma_T": "σ_T (K)",
+                     "sigma_H": "σ_H (T)"}), hide_index=True)
         save_widget("Points as read (CSV)", lambda: pts.to_csv(index=False), f"{tag}_HT_points.csv", "p_pts")
+    with st.expander("Error bars of the H–T points"):
+        if not (tecol or hecol):
+            st.caption("No error columns chosen: pasted points have no estimate from the data. Choose σ columns above, "
+                       "or use 'same for every point', or a systematic part / minimum.")
+        error_controls(pts, "paste", given=True)
     names = {"pasted": tag}
     if "paste_store" not in ss or _HC2_RELOADED:
         ss.paste_store = SimpleNamespace(fits=[])
@@ -638,6 +777,7 @@ except Exception as exc:
     st.stop()
 
 A.settings = S
+A.points = err_mod.apply(A.points, S.errors)  # error bars follow the settings without re-analysing
 names = {k: S.channel_names.get(k) or k for k in A.data.channels}
 unit_x = "K" if A.kind == "RT" else "T"
 st.title(f"{tag}")
@@ -843,13 +983,17 @@ with tabs[2]:
 # 4 H-T
 with tabs[3]:
     crit_opts = list(dict.fromkeys(A.points["criterion"].tolist()))
-    c1, c2, c3 = st.columns([3, 2, 1])
+    c1, c2, c3 = st.columns([3, 2, 2])
     crits = c1.multiselect("Criteria", crit_opts, default=crit_opts, key=f"w_ht_crit_{FK}")
     chans = c2.multiselect("Channels", list(A.curves), default=list(A.curves), format_func=lambda k: names[k],
                            key="w_ht_ch")
     show_hp = c3.checkbox("Pauli limit", False, key="w_ht_hp")
+    show_eb = error_bar_toggle(c3, "ht")
     tc0 = float(A.points.loc[A.points["criterion"].isin(crits), "T"].max()) if len(A.points) else None
-    st.plotly_chart(theme=None, figure_or_data=pv.ht_figure(A.points, crits, chans, names, tc0 if show_hp else None), key="ht_plot")
+    st.plotly_chart(theme=None, figure_or_data=pv.ht_figure(A.points, crits, chans, names, tc0 if show_hp else None,
+                                                            error_bars=show_eb), key="ht_plot")
+    with st.expander("Error bars of the H–T points (estimate, tune, recommended values)"):
+        error_controls(A.points[A.points["criterion"].isin(crits) & A.points["channel"].isin(chans)], "ht")
     shown = A.points[A.points["criterion"].isin(crits) & A.points["channel"].isin(chans)]
     st.markdown("**Save H–T points**")
     c1, c2 = st.columns(2)
@@ -865,7 +1009,7 @@ with tabs[3]:
                         f"{tag}_{ex.safe(names[c])}_HT_origin.csv", f"ht_origin_{c}")
     with st.expander("Publication figure"):
         fig_downloads(lambda fs=None: plotting.plot_ht(A.points, crits, chans, S.plot.get("size", "single"), names,
-                                                       tc0 if show_hp else None, fig_style=fs),
+                                                       tc0 if show_hp else None, fig_style=fs, error_bars=show_eb),
                       f"{tag}_HT_diagram", "ht")
 
 # --------------------------------------------------------------------------------------
@@ -877,7 +1021,7 @@ with tabs[4]:
         ss.dirty = True
     fits_panel(A.points, list(A.curves), "T" if A.kind == "RT" else "H",
                lambda cfg: fit_cached(str(path), mtime, base_json(S), cfg_json(cfg),
-                                      json.dumps(S.context.to_dict(), sort_keys=True)))
+                                      json.dumps(S.context.to_dict(), sort_keys=True), errors_json()))
 
 # --------------------------------------------------------------------------------------
 # 6 kinks and artefacts
@@ -1065,7 +1209,7 @@ with tabs[6]:
                 continue
             try:
                 full.fits.append(fit_cached(str(path), mtime, base_json(S), cfg_json(cfg),
-                                            json.dumps(S.context.to_dict(), sort_keys=True)))
+                                            json.dumps(S.context.to_dict(), sort_keys=True), errors_json()))
             except Exception as exc:
                 full.fit_errors.append(f"{cfg.key}: {exc}")
         return full

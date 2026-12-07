@@ -228,13 +228,18 @@ def parse_text_table(text: str) -> pd.DataFrame:
 
 
 def points_from_table(df: pd.DataFrame, t_col: str, h_col: str, t_unit: str = "K", h_unit: str = "T",
-                      group_col: str | None = None, name: str = "pasted") -> pd.DataFrame:
+                      group_col: str | None = None, name: str = "pasted", t_err_col: str | None = None,
+                      h_err_col: str | None = None) -> pd.DataFrame:
     """H-T points table (same columns as Analysis.points) from a pasted table. Fields are
-    taken as |H|; each value of ``group_col`` becomes its own criterion (fitted separately)."""
+    taken as |H|; each value of ``group_col`` becomes its own criterion (fitted separately).
+    Optional error columns (same units as T and H) become sigma_T_in and sigma_H_in."""
     T = pd.to_numeric(df[t_col], errors="coerce").to_numpy(float) * TEMP_UNITS[t_unit]
     H = np.abs(pd.to_numeric(df[h_col], errors="coerce").to_numpy(float)) * FIELD_UNITS[h_unit]
     groups = df[group_col].astype(str).to_numpy() if group_col else np.full(len(df), name, dtype=object)
     p = pd.DataFrame({"channel": "pasted", "channel_name": name, "source": "pasted", "criterion": groups,
                       "T": T, "H": H, "setpoint": np.nan, "branch": "pasted", "curve_id": "pasted",
                       "point_id": [f"row {i + 1}" for i in range(len(df))], "resolution": np.nan, "flags": ""})
+    for col, unit, out in ((t_err_col, TEMP_UNITS[t_unit], "sigma_T_in"), (h_err_col, FIELD_UNITS[h_unit], "sigma_H_in")):
+        p[out] = (np.abs(pd.to_numeric(df[col], errors="coerce").to_numpy(float)) * unit if col
+                  else np.full(len(df), np.nan))
     return p[np.isfinite(p["T"]) & np.isfinite(p["H"])].reset_index(drop=True)

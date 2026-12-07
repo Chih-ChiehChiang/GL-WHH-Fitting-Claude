@@ -123,7 +123,15 @@ def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True,
     return fig
 
 
-def ht_figure(points: pd.DataFrame, criteria=None, channels=None, channel_names=None, hp_tc=None, fits=()):
+def _err(q: pd.DataFrame, col: str, show: bool):
+    """Plotly error-bar spec from a sigma column, or None."""
+    if not show or col not in q or not q[col].fillna(0).any():
+        return None
+    return dict(type="data", array=q[col].fillna(0).to_numpy(float), visible=True, thickness=1, width=2)
+
+
+def ht_figure(points: pd.DataFrame, criteria=None, channels=None, channel_names=None, hp_tc=None, fits=(),
+              error_bars: bool = False):
     channel_names = channel_names or {}
     p = points
     if criteria:
@@ -142,9 +150,10 @@ def ht_figure(points: pd.DataFrame, criteria=None, channels=None, channel_names=
                 fig.add_trace(go.Scatter(x=q["T"], y=q["H"], mode="markers",
                                          marker=dict(symbol=sym + CHANNEL_OPEN[hi % len(CHANNEL_OPEN)], size=8,
                                                      color=OKABE_ITO[ci % len(OKABE_ITO)]),
+                                         error_x=_err(q, "sigma_T", error_bars), error_y=_err(q, "sigma_H", error_bars),
                                          name=f"{channel_names.get(ch, ch)} {crit} ({src})",
-                                         customdata=q["point_id"],
-                                         hovertemplate="T=%{x:.4g} K, H=%{y:.4g} T<br>%{customdata}<extra></extra>"))
+                                         customdata=_hover(q),
+                                         hovertemplate=HOVER_ERR))
     for f in fits:
         fig.add_trace(go.Scatter(x=f.curve["T"], y=f.curve["H"], mode="lines", line=dict(color="gray", width=1),
                                  name=f"fit {f.config.model} {f.config.criterion}"))
@@ -157,20 +166,31 @@ def ht_figure(points: pd.DataFrame, criteria=None, channels=None, channel_names=
     return fig
 
 
-def fit_figure(points: pd.DataFrame, used: np.ndarray, previews: list, results: list, show_hp=True):
+HOVER_ERR = "T=%{x:.4g} ± %{customdata[1]:.2g} K, H=%{y:.4g} ± %{customdata[2]:.2g} T<br>%{customdata[0]}<extra></extra>"
+
+
+def _hover(q: pd.DataFrame) -> np.ndarray:
+    """customdata [point id, sigma_T, sigma_H]: the point id stays first, for selections."""
+    sT = q["sigma_T"] if "sigma_T" in q else pd.Series(np.nan, index=q.index)
+    sH = q["sigma_H"] if "sigma_H" in q else pd.Series(np.nan, index=q.index)
+    return np.column_stack([q["point_id"].astype(str).to_numpy(), sT.to_numpy(float), sH.to_numpy(float)]).astype(object)
+
+
+def fit_figure(points: pd.DataFrame, used: np.ndarray, previews: list, results: list, show_hp=True,
+               error_bars: bool = False):
     """Fit tab: data (clickable), preview curves (dashed) and fitted curves (solid).
 
     previews: list of (label, colour, T, H); results: list of (label, colour, dash, FitResult)."""
     fig = go.Figure()
-    fig.add_trace(go.Scatter(x=points["T"][used], y=points["H"][used], mode="markers", name="used",
+    u = points[used]
+    fig.add_trace(go.Scatter(x=u["T"], y=u["H"], mode="markers", name="used",
                              marker=dict(symbol="circle-open", size=9, color="black", line=dict(width=1.5)),
-                             customdata=points["point_id"][used],
-                             hovertemplate="T=%{x:.4g} K, H=%{y:.4g} T<br>%{customdata}<extra></extra>"))
+                             error_x=_err(u, "sigma_T", error_bars), error_y=_err(u, "sigma_H", error_bars),
+                             customdata=_hover(u), hovertemplate=HOVER_ERR))
     if (~used).any():
         fig.add_trace(go.Scatter(x=points["T"][~used], y=points["H"][~used], mode="markers", name="excluded / out of range",
                                  marker=dict(symbol="x", size=8, color="#999999"),
-                                 customdata=points["point_id"][~used],
-                                 hovertemplate="T=%{x:.4g} K, H=%{y:.4g} T<br>%{customdata}<extra></extra>"))
+                                 customdata=_hover(points[~used]), hovertemplate=HOVER_ERR))
     tcmax = 0.0
     for label, col, T, H in previews:
         fig.add_trace(go.Scatter(x=T, y=H, mode="lines", line=dict(color=col, dash="dot", width=1.5),
@@ -192,12 +212,15 @@ def fit_figure(points: pd.DataFrame, used: np.ndarray, previews: list, results: 
     return fig
 
 
-def residual_figure(results: list):
+def residual_figure(results: list, error_bars: bool = False):
     fig = go.Figure()
     for label, col, dash, r in results:
         u = r.points[r.points["used"]]
+        ey = _err(u, "sigma_T", error_bars)
+        if ey:
+            ey["array"] = ey["array"] * 1e3
         fig.add_trace(go.Scatter(x=u["H"], y=u["T_resid"] * 1e3, mode="markers", marker=dict(color=col, size=7),
-                                 name=label))
+                                 error_y=ey, name=label))
     fig.add_hline(y=0, line=dict(color="gray", width=1))
     fig.update_layout(**{**LAYOUT, "height": 240}, xaxis_title="μ0H (T)", yaxis_title="T_data − T_fit (mK)")
     return fig

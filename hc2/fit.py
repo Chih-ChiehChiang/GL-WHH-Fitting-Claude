@@ -6,6 +6,10 @@ T    least squares on temperature, field taken as exact (default; fixed-field R(
 H    least squares on field, temperature taken as exact (fixed-temperature R(H) sweeps)
 ODR  orthogonal distance regression (both errors, scaled by sigma_T and sigma_H)
 
+With ``weighted`` the residuals are divided by each point's own error bar (columns sigma_T,
+sigma_H of the points table): T mode by sigma_T, H mode by sigma_H, ODR by both. Then a
+reduced chi^2 near 1 means the scatter matches the error bars.
+
 Parameter uncertainties are 1 sigma from the covariance (J^T J)^-1 scaled by the reduced chi^2.
 """
 from __future__ import annotations
@@ -31,6 +35,7 @@ class FitConfig:
     mode: str = "T"  # "T", "H" or "ODR"
     sigma_T: float = 0.02  # K, ODR scale
     sigma_H: float = 0.02  # T, ODR scale
+    weighted: bool = False  # divide residuals by each point's error bar
     Hmin: float | None = None
     Hmax: float | None = None
     Tmin: float | None = None
@@ -205,6 +210,9 @@ def fit(points: pd.DataFrame, cfg: FitConfig, ctx: Context) -> FitResult:
         return d
 
     n = len(Tu)
+    wT, wH = _weights(pts, use, cfg) if cfg.weighted else (None, None)
+    if cfg.weighted and wT is None:
+        warnings.append("weighted fit asked for, but the points have no error bars: fitted unweighted")
     success, message = False, ""
     errors = {nm: np.nan for nm in names}
     chi2 = np.nan
@@ -218,10 +226,14 @@ def fit(points: pd.DataFrame, cfg: FitConfig, ctx: Context) -> FitResult:
         success = len(free) == 0
     else:
         if cfg.mode == "H":
+            sH = wH if wH is not None else 1.0
+
             def resid(x):
-                return Hu - model.hc2(Tu, pd_of(x), ctx)
+                return (Hu - model.hc2(Tu, pd_of(x), ctx)) / sH
         elif cfg.mode == "ODR":
             sT, sH = max(cfg.sigma_T, 1e-9), max(cfg.sigma_H, 1e-9)
+            if wT is not None:
+                sT, sH = wT, wH
 
             def resid(x):
                 p = pd_of(x[: len(free)])
@@ -232,9 +244,11 @@ def fit(points: pd.DataFrame, cfg: FitConfig, ctx: Context) -> FitResult:
             lo = np.concatenate([lo, np.zeros(n)])
             hi = np.concatenate([hi, np.full(n, np.inf)])
         else:
+            sT = wT if wT is not None else 1.0
+
             def resid(x):
                 tm = model.t_of_h(Hu, pd_of(x), ctx)
-                return Tu - np.where(np.isfinite(tm), tm, 0.0)
+                return (Tu - np.where(np.isfinite(tm), tm, 0.0)) / sT
 
         try:
             res = least_squares(resid, x0, bounds=(lo, hi), method="trf", x_scale="jac", max_nfev=400 * (len(x0) + 1))
@@ -286,6 +300,30 @@ def fit(points: pd.DataFrame, cfg: FitConfig, ctx: Context) -> FitResult:
                      dof=max(n - len(free), 0), chi2_red=chi2, rms_T=rms_T, rms_H=rms_H, derived=derived,
                      derived_err=derr, warnings=warnings, points=pts, curve=curve,
                      context=Context.from_dict(ctx.to_dict()))
+
+
+def _weights(pts: pd.DataFrame, use: np.ndarray, cfg: FitConfig):
+    """Error bars of the used points (K, T) for a weighted fit, or (None, None). A missing
+    or zero error is replaced by the median of the others (or by the ODR scale)."""
+    if "sigma_T" not in pts or "sigma_H" not in pts:
+        return None, None
+    out = []
+    for col, fallback in (("sigma_T", cfg.sigma_T), ("sigma_H", cfg.sigma_H)):
+        v = pts[col].to_numpy(float)[use]
+        ok = np.isfinite(v) & (v > 0)
+        if not ok.any() and not (cfg.mode == "ODR"):
+            out.append(None)
+            continue
+        fill = float(np.median(v[ok])) if ok.any() else max(fallback, 1e-9)
+        out.append(np.where(ok, v, fill))
+    wT, wH = out
+    need = {"T": wT is not None, "H": wH is not None, "ODR": wT is not None or wH is not None}[cfg.mode]
+    if not need:
+        return None, None
+    if cfg.mode == "ODR":  # one of the two may be missing: use the ODR scale for it
+        wT = wT if wT is not None else np.full(int(use.sum()), max(cfg.sigma_T, 1e-9))
+        wH = wH if wH is not None else np.full(int(use.sum()), max(cfg.sigma_H, 1e-9))
+    return wT, wH
 
 
 def model_curve(model_key: str, p: dict, ctx: Context, n: int = 300) -> pd.DataFrame:

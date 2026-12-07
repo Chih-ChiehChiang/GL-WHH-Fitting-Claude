@@ -141,6 +141,9 @@ def fits_curves_origin_text(fits: list, names: dict | None = None, n_points: int
             u = f.points[f.points["used"]].sort_values("H")
             pl = f"{(names or {}).get(f.config.channel, f.config.channel)} {f.config.criterion} points"
             cols += [(f"T {pl}", "K", "data", u["T"].to_numpy()), (f"H {pl}", "T", "data", u["H"].to_numpy())]
+            if "sigma_T" in u and "sigma_H" in u and (u["sigma_T"].notna().any() or u["sigma_H"].notna().any()):
+                cols += [(f"sigma T {pl}", "K", "error", u["sigma_T"].to_numpy(float)),
+                         (f"sigma H {pl}", "T", "error", u["sigma_H"].to_numpy(float))]
         c = _curve(f, n_points)
         cols += [(f"T fit {lab}", "K", "fit", c["T"].to_numpy()), (f"H fit {lab}", "T", "fit", c["H"].to_numpy())]
     return _origin_text(cols)
@@ -237,7 +240,7 @@ def glossary_text(fits: list) -> str:
 
 def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None, n_points: int | None = None,
                    figures: bool = True, size: str = "single", formats=FORMATS, dpi: int = 400,
-                   fig_style: dict | None = None) -> bytes:
+                   fig_style: dict | None = None, error_bars: bool = False) -> bytes:
     """Everything about a set of fits in one zip: parameters, curves (long and Origin),
     residuals, the text result and the fit figure. Files inside have short fixed names
     (fit_parameters.csv, ...): the zip's own name says which data set they belong to, and
@@ -254,7 +257,7 @@ def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None
             for fmt in formats:
                 z.writestr(f"fit_figure.{fmt}",
                            figure_bytes(plotting.plot_fits(fits, size=size, channel_names=names,
-                                                           fig_style=fig_style), fmt, dpi))
+                                                           fig_style=fig_style, error_bars=error_bars), fmt, dpi))
     return buf.getvalue()
 
 
@@ -362,6 +365,9 @@ def origin_columns(a: Analysis, channel: str) -> list[tuple[str, str, np.ndarray
                 continue
             cols.append((f"T {crit} ({src})", "K", q["T"].to_numpy()))
             cols.append((f"H {crit} ({src})", "T", q["H"].to_numpy()))
+            if "sigma_T" in q and (q["sigma_T"].notna().any() or q["sigma_H"].notna().any()):
+                cols.append((f"sigma T {crit} ({src})", "K", q["sigma_T"].to_numpy(float)))
+                cols.append((f"sigma H {crit} ({src})", "T", q["sigma_H"].to_numpy(float)))
     for f in a.fits:
         if f.config.channel != channel:
             continue
@@ -485,10 +491,10 @@ def export_all(a: Analysis, outdir: str | Path, figures: bool = True) -> list[Pa
                 for panel, suffix in (("both", "fits"), ("main", "fits_main"), ("resid", "fits_residuals")):
                     name = f"{cn}_{suffix}"
                     fig = plotting.plot_fits(fits, size=size, panel=panel, channel_names=names,
-                                             fig_style=styles.get(name))
+                                             fig_style=styles.get(name), error_bars=pl.get("error_bars", False))
                     wfig(fig, name)
         if len(a.points):
             fig = plotting.plot_ht(a.points, size=size, channel_names=a.channel_names, hp_tc=hp_tc,
-                                   fig_style=styles.get("HT_diagram"))
+                                   fig_style=styles.get("HT_diagram"), error_bars=pl.get("error_bars", False))
             wfig(fig, "HT_diagram")
     return written
