@@ -46,6 +46,70 @@ def style(size: str = "single") -> dict:
     }
 
 
+LEGEND_LOCS = ["auto", "best", "upper right", "upper left", "lower left", "lower right", "center right",
+               "center left", "upper center", "lower center", "outside right", "outside top", "none"]
+
+
+def figure_texts(fig) -> dict:
+    """Title, axis labels, colour-bar label and legend entries of a figure as drawn by this
+    module (before any user style), for an editor to start from."""
+    ax = fig.axes[0]
+    title = next((t for t in (ax.get_title("left"), ax.get_title("center"), ax.get_title("right")) if t), "")
+    cax = fig.axes[-1] if len(fig.axes) > 1 and getattr(fig.axes[-1], "_colorbar", None) is not None else None
+    return {"title": title, "xlabel": ax.get_xlabel(), "ylabel": ax.get_ylabel(),
+            "cbar_label": cax.get_ylabel() if cax is not None else None,
+            "legend": [lab for lab in ax.get_legend_handles_labels()[1] if not lab.startswith("_")]}
+
+
+def apply_style(fig, fs: dict | None, size: str = "single", default_legend: dict | None = None):
+    """Apply user text settings to a figure (main axes = the first one).
+
+    ``fs`` keys (all optional): title, title_loc (left/center/right), xlabel, ylabel,
+    cbar_label, legend_labels ({drawn label: new label}; an empty new label hides the entry),
+    legend_loc (one of LEGEND_LOCS), legend_ncol, legend_frame, legend_fontsize.
+    Text may contain matplotlib mathtext, e.g. "$\\mu_0H_{c2}$ (T)"."""
+    if not fs:
+        return fig
+    ax = fig.axes[0]
+    base = style(size)["font.size"]
+    if fs.get("title") is not None:
+        for loc in ("left", "center", "right"):
+            ax.set_title("", loc=loc)
+        if fs["title"]:
+            ax.set_title(fs["title"], loc=fs.get("title_loc", "center"), fontsize=base)
+    if fs.get("xlabel"):
+        ax.set_xlabel(fs["xlabel"])
+    if fs.get("ylabel"):
+        ax.set_ylabel(fs["ylabel"])
+    if fs.get("cbar_label") and len(fig.axes) > 1:
+        cb = getattr(fig.axes[-1], "_colorbar", None)
+        if cb is not None:
+            cb.set_label(fs["cbar_label"])
+    handles, labels = ax.get_legend_handles_labels()
+    mapping = fs.get("legend_labels") or {}
+    pairs = [(h, mapping.get(lab, lab)) for h, lab in zip(handles, labels)]
+    pairs = [(h, lab) for h, lab in pairs if str(lab).strip()]
+    loc = fs.get("legend_loc", "auto")
+    old = ax.get_legend()
+    if old is not None:
+        old.remove()
+    if loc == "none" or not pairs:
+        return fig
+    if old is None and loc == "auto" and not mapping:
+        return fig  # the figure had no legend and none was asked for
+    kw = dict(default_legend or {})
+    if loc == "outside right":
+        kw = {"loc": "upper left", "bbox_to_anchor": (1.02, 1.0)}
+    elif loc == "outside top":
+        kw = {"loc": "lower center", "bbox_to_anchor": (0.5, 1.02)}
+    elif loc != "auto":
+        kw = {"loc": loc}
+    kw.update(frameon=bool(fs.get("legend_frame", False)), ncol=int(fs.get("legend_ncol", 1) or 1),
+              fontsize=float(fs.get("legend_fontsize", MIN_FONT) or MIN_FONT))
+    ax.legend([h for h, _ in pairs], [lab for _, lab in pairs], **kw)
+    return fig
+
+
 def figsize(size: str = "single", aspect: float = 0.8) -> tuple[float, float]:
     w = SIZES.get(size, 3.5)
     return w, w * aspect
@@ -73,8 +137,10 @@ def discrete_colors(values: list[float], cut: float = 0.88):
 
 def plot_curves(analysis, channel: str, size: str = "single", normalized: bool = False, logy: bool = False,
                 hide_hold: bool = True, show_levels: bool = True, hidden: list[str] | None = None,
-                branches: list[str] | None = None, show_artefacts: bool = True, show_kinks: bool = True):
-    """R vs T (or R vs H) of one channel, one line per setpoint, discrete viridis colour bar."""
+                branches: list[str] | None = None, show_artefacts: bool = True, show_kinks: bool = True,
+                fig_style: dict | None = None):
+    """R vs T (or R vs H) of one channel, one line per setpoint, discrete viridis colour bar.
+    ``fig_style``: title, labels and legend settings (see apply_style)."""
     hidden = set(hidden or [])
     curves = [c for c in analysis.curves[channel] if c.id not in hidden and (not branches or c.branch in branches)]
     kind = analysis.kind
@@ -125,11 +191,13 @@ def plot_curves(analysis, channel: str, size: str = "single", normalized: bool =
         if len(vals) > 12:
             cb.set_ticks(vals[:: int(np.ceil(len(vals) / 12))])
         ax.set_title(analysis.channel_name(channel), loc="left")
+        apply_style(fig, fig_style, size)
     return fig
 
 
 def plot_ht(points: pd.DataFrame, criteria: list[str] | None = None, channels: list[str] | None = None,
-            size: str = "single", channel_names: dict | None = None, hp_tc: float | None = None, ax=None):
+            size: str = "single", channel_names: dict | None = None, hp_tc: float | None = None, ax=None,
+            fig_style: dict | None = None):
     """H-T phase diagram: x = T, y = mu0 H (T). Marker shape = source, colour = criterion,
     fill style = channel."""
     channel_names = channel_names or {}
@@ -166,11 +234,12 @@ def plot_ht(points: pd.DataFrame, criteria: list[str] | None = None, channels: l
         ax.set_xlim(left=0)
         ax.set_ylim(bottom=0)
         ax.legend(frameon=False, fontsize=MIN_FONT, loc="upper left", bbox_to_anchor=(1.02, 1.0))
+        apply_style(fig, fig_style, size, {"loc": "upper left", "bbox_to_anchor": (1.02, 1.0)})
     return fig
 
 
 def plot_fits(fits: list, size: str = "single", show_hp: bool = True, panel: str = "both",
-              channel_names: dict | None = None):
+              channel_names: dict | None = None, fig_style: dict | None = None):
     """Data + fit curves extrapolated to T = 0, and a residual panel (T_data - T_fit vs H).
 
     Colour = model (Okabe-Ito), line style = criterion. ``panel``: "both", "main" or "resid".
@@ -227,10 +296,11 @@ def plot_fits(fits: list, size: str = "single", show_hp: bool = True, panel: str
             axr.axhline(0, color="0.5", lw=0.6)
             axr.set_xlabel("$\\mu_0$H (T)")
             axr.set_ylabel("$T_{data}-T_{fit}$ (mK)")
+        apply_style(fig, fig_style, size, {"loc": "best"})
     return fig
 
 
-def plot_anisotropy(aniso: dict, size: str = "single"):
+def plot_anisotropy(aniso: dict, size: str = "single", fig_style: dict | None = None):
     with plt.rc_context(style(size)):
         fig, ax = plt.subplots(figsize=figsize(size, 0.7))
         g = aniso["gamma_T"]
@@ -238,4 +308,5 @@ def plot_anisotropy(aniso: dict, size: str = "single"):
         ax.set_xlabel("T (K)")
         ax.set_ylabel("$\\gamma = H_{c2\\parallel}/H_{c2\\perp}$")
         ax.set_xlim(left=0)
+        apply_style(fig, fig_style, size)
     return fig

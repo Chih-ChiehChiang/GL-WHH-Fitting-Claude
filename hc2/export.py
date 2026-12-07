@@ -1,7 +1,9 @@
 """Export: figures (PNG 400 dpi, PDF, SVG), CSV tables, Origin-ready CSV, session JSON, report.
 
 Every output file name starts with the dataset tag, so outputs from different files never
-overwrite each other.
+overwrite each other. Outputs go to ``<data folder>/Exported results/<tag>/``, sorted into
+the subfolders ``Figures``, ``Extracted data`` and ``Fits``; the report and the session file
+stay at the top of the dataset folder.
 """
 from __future__ import annotations
 
@@ -21,6 +23,32 @@ from .models import Context, get_model
 from .pipeline import Analysis
 
 FORMATS = ("png", "pdf", "svg")
+EXPORT_DIR = "Exported results"
+FIG_DIR, DATA_DIR, FIT_DIR = "Figures", "Extracted data", "Fits"
+
+
+def subfolder(file_name: str) -> str:
+    """Subfolder of the dataset's output folder that a file belongs in ('' = top level)."""
+    name = Path(file_name).name.lower()
+    if name.endswith((".png", ".pdf", ".svg")):
+        return FIG_DIR
+    if name.endswith(("_session.json", "_report.txt")):
+        return ""
+    if "fit" in name or "parameter_meanings" in name or "anisotropy" in name:
+        return FIT_DIR
+    return DATA_DIR
+
+
+def output_path(outdir: str | Path, file_name: str) -> Path:
+    """Where a file goes in a dataset's output folder (the subfolder is created)."""
+    d = Path(outdir) / subfolder(file_name)
+    d.mkdir(parents=True, exist_ok=True)
+    return d / file_name
+
+
+def default_outdir(data_path: str | Path, tag: str) -> Path:
+    """``<folder of the data file>/Exported results/<tag>``."""
+    return Path(data_path).parent / EXPORT_DIR / safe(tag)
 
 
 def safe(s: str) -> str:
@@ -30,7 +58,7 @@ def safe(s: str) -> str:
 def save_figure(fig, base: Path, formats=FORMATS, dpi: int = 400) -> list[Path]:
     out = []
     for fmt in formats:
-        p = base.with_suffix(f".{fmt}")
+        p = base.parent / f"{base.name}.{fmt}"
         fig.savefig(p, dpi=dpi if fmt == "png" else None, bbox_inches="tight")
         out.append(p)
     plt.close(fig)
@@ -197,7 +225,8 @@ def glossary_text(fits: list) -> str:
 
 
 def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None, n_points: int | None = None,
-                   figures: bool = True, size: str = "single", formats=FORMATS, dpi: int = 400) -> bytes:
+                   figures: bool = True, size: str = "single", formats=FORMATS, dpi: int = 400,
+                   fig_style: dict | None = None) -> bytes:
     """Everything about a set of fits in one zip: parameters, curves (long and Origin),
     residuals, the text result and the fit figure."""
     buf = io.BytesIO()
@@ -212,7 +241,8 @@ def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None
         if figures and fits:
             for fmt in formats:
                 z.writestr(f"{pre}_fits.{fmt}",
-                           figure_bytes(plotting.plot_fits(fits, size=size, channel_names=names), fmt, dpi))
+                           figure_bytes(plotting.plot_fits(fits, size=size, channel_names=names,
+                                                           fig_style=fig_style), fmt, dpi))
     return buf.getvalue()
 
 
@@ -389,10 +419,17 @@ def export_all(a: Analysis, outdir: str | Path, figures: bool = True) -> list[Pa
     size = a.settings.plot.get("size", "single")
     written: list[Path] = []
 
+    styles = a.settings.plot.get("fig_styles", {}) or {}
+
     def wcsv(df: pd.DataFrame, name: str):
-        p = out / f"{tag}_{name}.csv"
+        p = output_path(out, f"{tag}_{name}.csv")
         df.to_csv(p, index=False)
         written.append(p)
+
+    def wfig(fig, name: str):
+        """``name``: the file name without the tag, also the key of its saved figure style."""
+        nonlocal written
+        written += save_figure(fig, output_path(out, f"{tag}_{name}.png").with_suffix(""), fmts, dpi)
 
     wcsv(a.block_table, "blocks")
     wcsv(criteria_table(a), "criteria")
@@ -404,17 +441,17 @@ def export_all(a: Analysis, outdir: str | Path, figures: bool = True) -> list[Pa
         wcsv(parameter_glossary(a.fits), "parameter_meanings")
     wcsv(fit_curves_table(a), "fit_curves")
     wcsv(residuals_table(a), "fit_residuals")
-    p = out / f"{tag}_curves_per_setpoint.zip"
+    p = output_path(out, f"{tag}_curves_per_setpoint.zip")
     p.write_bytes(curves_zip_bytes(a))
     written.append(p)
     for ch in a.curves:
-        p = out / f"{tag}_{safe(a.channel_name(ch))}_origin.csv"
+        p = output_path(out, f"{tag}_{safe(a.channel_name(ch))}_origin.csv")
         p.write_text(origin_csv_text(a, ch), encoding="utf-8")
         written.append(p)
-    p = out / f"{tag}_session.json"
+    p = output_path(out, f"{tag}_session.json")
     a.settings.save(p)
     written.append(p)
-    p = out / f"{tag}_report.txt"
+    p = output_path(out, f"{tag}_report.txt")
     p.write_text(report_text(a), encoding="utf-8")
     written.append(p)
 
@@ -423,17 +460,22 @@ def export_all(a: Analysis, outdir: str | Path, figures: bool = True) -> list[Pa
         hp_tc = max([f.pdict.get("Tc", 0) for f in a.fits], default=0) or None
         for ch in a.curves:
             cn = safe(a.channel_name(ch))
+            name = f"{cn}_R{'T' if a.kind == 'RT' else 'H'}"
             fig = plotting.plot_curves(a, ch, size=size, normalized=pl.get("normalized", False),
                                        logy=pl.get("logy", False), hide_hold=pl.get("hide_hold", True),
-                                       show_levels=pl.get("show_levels", True), hidden=pl.get("hidden_curves"))
-            written += save_figure(fig, out / f"{tag}_{cn}_R{'T' if a.kind == 'RT' else 'H'}", fmts, dpi)
+                                       show_levels=pl.get("show_levels", True), hidden=pl.get("hidden_curves"),
+                                       fig_style=styles.get(name))
+            wfig(fig, name)
             fits = [f for f in a.fits if f.config.channel == ch]
             if fits:
                 names = a.channel_names
                 for panel, suffix in (("both", "fits"), ("main", "fits_main"), ("resid", "fits_residuals")):
-                    fig = plotting.plot_fits(fits, size=size, panel=panel, channel_names=names)
-                    written += save_figure(fig, out / f"{tag}_{cn}_{suffix}", fmts, dpi)
+                    name = f"{cn}_{suffix}"
+                    fig = plotting.plot_fits(fits, size=size, panel=panel, channel_names=names,
+                                             fig_style=styles.get(name))
+                    wfig(fig, name)
         if len(a.points):
-            fig = plotting.plot_ht(a.points, size=size, channel_names=a.channel_names, hp_tc=hp_tc)
-            written += save_figure(fig, out / f"{tag}_HT_diagram", fmts, dpi)
+            fig = plotting.plot_ht(a.points, size=size, channel_names=a.channel_names, hp_tc=hp_tc,
+                                   fig_style=styles.get("HT_diagram"))
+            wfig(fig, "HT_diagram")
     return written

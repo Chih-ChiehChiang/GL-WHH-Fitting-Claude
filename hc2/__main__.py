@@ -13,6 +13,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+EXPORT_DIR = "Exported results"  # same as hc2.export.EXPORT_DIR (not imported: keeps the CLI start light)
+
 
 def unique_tags(files: list[Path]) -> dict[Path, str]:
     """Dataset tag per file; files with the same stem get their extension appended."""
@@ -54,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("batch", help="analyse every .csv/.dat file in a folder with the same settings")
     b.add_argument("folder")
     b.add_argument("--session", help="session JSON with the settings (default: built-in defaults)")
-    b.add_argument("--out", help="output folder (default: <folder>/hc2_output)")
+    b.add_argument("--out", help="output folder (default: <folder>/Exported results)")
     b.add_argument("--no-figures", action="store_true")
 
     a = sub.add_parser("analyze", help="analyse one file")
@@ -83,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             from .io import list_data_files
 
             folder = Path(args.folder)
-            out = Path(args.out) if args.out else folder / "hc2_output"
+            out = Path(args.out) if args.out else folder / EXPORT_DIR
             files = list_data_files(folder)
             if not files:
                 print(f"no .csv or .dat files in {folder}")
@@ -93,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             errors = sum(_analyze_one(f, settings, out, figures, tags[f]) for f in files)
             return 1 if errors else 0
         f = Path(args.file)
-        out = Path(args.out) if args.out else f.parent / "hc2_output"
+        out = Path(args.out) if args.out else f.parent / EXPORT_DIR
         return _analyze_one(f, settings, out, figures)
 
     if args.cmd == "session-template":

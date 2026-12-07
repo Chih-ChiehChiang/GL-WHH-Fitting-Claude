@@ -41,7 +41,9 @@ def test_export_all_files(rt, tmp_path):
                    "HT_diagram.svg", "Ch2_RT.png", "Ch2_fits.pdf", "Ch2_fits_residuals.svg", "Ch3_origin.csv"):
         assert f"{tag}_{suffix}" in names, suffix
     assert all(n.startswith(tag) for n in names)
-    params = pd.read_csv(tmp_path / f"{tag}_fit_parameters.csv")
+    params = pd.read_csv(tmp_path / "Fits" / f"{tag}_fit_parameters.csv")
+    assert (tmp_path / "Figures" / f"{tag}_HT_diagram.png").exists()
+    assert (tmp_path / "Extracted data" / f"{tag}_criteria.csv").exists()
     assert len(params) == len(rt.fits)
     json.loads((tmp_path / f"{tag}_session.json").read_text())
 

@@ -34,7 +34,7 @@ Batch: every `.csv`/`.dat` file in a folder, with the same settings:
 python -m hc2 batch D:\data\film1 --session settings.json
 ```
 
-Outputs go to `<folder>\hc2_output\<dataset tag>\`. Other commands:
+Outputs go to `<folder>\Exported results\<dataset tag>\` (see Outputs). Other commands:
 `python -m hc2 analyze <file> [--session s.json]`, `python -m hc2 session-template s.json`
 (default settings to edit), `python -m hc2 synth <folder>` (synthetic example data). A session
 file saved from the GUI (sidebar → *Save session*) can be used directly in batch mode.
@@ -57,6 +57,15 @@ PPMS CSV export or native `.dat` (the table after `[Data]`). Columns are matched
 ignoring case: `Temperature`, `Magnetic Field (Oe)` (or `(T)`, `(kOe)`), `Bridge N Resistance`,
 `Bridge N Excitation`. Bridge N becomes channel `ChN` (renamable). Internal units: K, tesla
 (1 T = 10⁴ Oe), ohm.
+
+**Pasted H–T points.** To fit points you already have (from another program, a paper or a
+colleague), choose *Paste H–T points* as the source in the sidebar and paste two or more
+columns copied from Excel, Origin or a text file (tab, comma, semicolon or space separated;
+the first row may be a header). Pick the temperature and field columns and their units (K or
+mK; T, mT, kOe or Oe; fields are taken as |H|), and optionally a group column (e.g. criterion
+or sample): each group is fitted separately. The fitting page, its exports and the
+publication figure work as for a data file; orientation and thickness come from the sidebar,
+and outputs go to `Documents\Exported results\<tag>\` unless you change the folder.
 
 **File type and blocks.** A file is R(T) if the field stays constant in long runs, otherwise
 R(H). Setpoints come from the largest "nice" step (e.g. 5000 Oe, or 0.5 K) that fits all
@@ -164,9 +173,28 @@ name, units and comment header rows; points and fit curves as (T, H) column pair
 session JSON (reproduces everything with the same data file), and a plain-text report.
 Figure sizes are single column (3.5 in) or full page (7.2 in), with the smallest font 7 pt.
 
+**Folder layout.** Everything goes to `<data folder>\Exported results\<dataset tag>\`:
+
+```
+Exported results\
+  film1\
+    film1_report.txt, film1_session.json
+    Figures\          PNG, PDF, SVG of every figure
+    Extracted data\   blocks, curves, criteria, noise floors, H–T points, kinks, artefacts, Origin files
+    Fits\             fit parameters, curves, residuals, results text, parameter meanings, fit zips
+```
+
+**Publication figures: title, labels, legend.** After *Render publication figure*, open
+*✏ Title, axis labels and legend* to change the title (and its position, or remove it), the
+x- and y-axis labels, the colour-bar label, the legend position (inside, outside right, outside
+top or none), its columns, font size and frame, and the text of every legend entry (clear an
+entry to hide it). Math goes between dollar signs, e.g. `$\mu_0H_{c2}$ (T)`. The settings are
+stored in the session under the file name without the tag (e.g. `Ch2_RT`, `HT_diagram`), so
+they apply to the downloads, the 💾 buttons, the fit zip and *Write all outputs*.
+
 **Saving from the GUI.** Every table and figure has a **⬇** button (download through the
-browser) and a **💾 Save to folder** button, which writes the file to the output folder set in
-the sidebar (default `<data folder>\hc2_output\<tag>\`). Extracted data can be saved in each
+browser) and a **💾 Save to folder** button, which writes the file to its subfolder of the
+output folder set in the sidebar. Extracted data can be saved in each
 tab: block table and raw data per setpoint (Blocks), extracted curves with R/Rn (Curves),
 criteria and noise floors (Rn & criteria), H–T points and an Origin file (H–T diagram), kinks
 and artefacts. In the **Fits** tab, each fitted model has its parameters and derived values,
