@@ -157,8 +157,30 @@ T = 0 and γ(T), ξ∥ = [Φ0/(2π μ0Hc2⊥(0))]^½ and ξ⊥ = Φ0/(2π ξ∥ 
 * **Upturn / re-entrance**: below 0.5 Rn, a local R minimum (running median, so no
   smoothing ringing) followed by a rise on cooling (on decreasing |H|) larger than 5 × the
   point-to-point noise. Onset = the minimum, peak = the following maximum.
-* Detections can be deleted, and added by selecting a point on the plot; both are stored in
-  the session.
+* All of these numbers are settings in the **Kinks** tab; hover the ? next to each one for its
+  meaning, and open "How kinks and upturns are found" for the whole procedure:
+
+  | Setting | Meaning |
+  |---|---|
+  | S-G window, S-G order | points and polynomial order of the Savitzky–Golay derivative (wider = smoother, but a sharp kink is flattened) |
+  | R window from / to (×Rn) | a kink is only looked for where R lies in this band |
+  | dip depth k (× slope noise) | a slope dip must be deeper than k × slope noise |
+  | upturn below (×Rn) | an upturn is only looked for below this R |
+  | upturn rise (× R noise) | the rise after the R minimum must exceed this many × R noise |
+
+  Tick "Show the kink search window and upturn level" to shade the R band and draw the upturn
+  level on the R(T) plot.
+* **Use or not use**: each kink has a `use` box in the table. Unticked kinks stay listed (grey
+  open markers on the plot) but are left out of the H–T diagram and the fits. You can also
+  select kinks on the plot (click; shift+click to add; Box or Lasso in the toolbar) and press
+  "Use selected kinks", "Don't use selected kinks" or "Delete selected kinks". "Use all kinks
+  again" and "Restore deleted detections" undo these.
+* **Adding a missed kink**: click a point of a curve (or box-select several curves around the
+  same feature) and press "Add kink" — one manual kink per curve, at the selected point.
+  "dR/dT of one curve" shows the derivative the detector sees, with the slope noise and the
+  dip depth a kink needs in the title; click its dip and press "Add kink at the selected
+  point", or type a position (the default is the steepest point). Manual kinks are kept in
+  the saved session.
 * **Artefacts**: changes of bridge excitation (range switches) and non-monotonic T within a
   cooling branch (overshoot) are flagged and marked on the curves.
 

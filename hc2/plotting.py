@@ -172,8 +172,9 @@ def plot_curves(analysis, channel: str, size: str = "single", normalized: bool =
             k = k[~k["curve_id"].isin(hidden)]
             for _, r in k.iterrows():
                 rn = analysis.rn[channel][r["curve_id"]].value
+                used = bool(r.get("used", True))
                 ax.plot(r["x"], r["R"] / rn if normalized else r["R"], marker="v" if r["type"] == "upturn" else "x",
-                        color="k", ms=4, mew=0.8, ls="none")
+                        color="k" if used else "0.65", ms=4, mew=0.8, ls="none")
         if show_artefacts and len(analysis.artefacts):
             a = analysis.artefacts[(analysis.artefacts["channel"] == channel)]
             a = a[~a["curve_id"].isin(hidden)]

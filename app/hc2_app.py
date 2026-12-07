@@ -51,6 +51,7 @@ from hc2 import export as ex  # noqa: E402
 from hc2 import plotting  # noqa: E402
 from hc2.criteria import ZERO_LABEL, abs_label, frac_label  # noqa: E402
 from hc2.fit import DERIVED_INFO, FitConfig, anisotropy, auto_params, fit, select_points  # noqa: E402
+from hc2 import kinks as kinks_mod  # noqa: E402
 from hc2.io import FIELD_UNITS, TEMP_UNITS, default_tag, list_data_files, parse_text_table, points_from_table  # noqa: E402
 from hc2.models import MODELS, Context, Param, get_model  # noqa: E402
 from hc2.normal import RN_METHODS, RnSettings  # noqa: E402
@@ -432,7 +433,8 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
             for cfg in new_group:
                 cfg.excluded = []
             ss.dirty = True
-        c4.caption("Select points with a click, box or lasso, then exclude/include them.")
+        c4.caption("Click a point to select it (shift+click for more), or pick Box / Lasso select in the "
+                   "plot toolbar; then exclude or include them.")
         if results:
             st.plotly_chart(theme=None, figure_or_data=pv.residual_figure(results), key="resid_plot")
         if results:
@@ -880,44 +882,165 @@ with tabs[4]:
 # 6 kinks and artefacts
 with tabs[5]:
     k = S.kinks
-    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
-    sync(k, "enabled", c1.checkbox("detect", k.enabled, key="w_k_on"))
+    KH = kinks_mod.KINK_PARAM_HELP
+    st.markdown("**Detection settings** (hover ? for what each one does)")
+    c1, c2, c3, c4, c5, c6, c7, c8 = st.columns(8)
+    sync(k, "enabled", c1.checkbox("detect", k.enabled, key="w_k_on", help=KH["enabled"]))
     sync(k, "sg_window", int(c2.number_input("S-G window (points)", value=int(k.sg_window), min_value=5, step=2,
-                                             key="w_k_win")))
+                                             key="w_k_win", help=KH["sg_window"])))
     sync(k, "sg_order", int(c3.number_input("S-G order", value=int(k.sg_order), min_value=1, max_value=5,
-                                            key="w_k_ord")))
-    sync(k, "r_lo_frac", float(c4.number_input("R lower bound (×Rn)", value=float(k.r_lo_frac), format="%.3f",
-                                               key="w_k_lo")))
-    sync(k, "r_hi_frac", float(c5.number_input("R upper bound (×Rn)", value=float(k.r_hi_frac), format="%.3f",
-                                               key="w_k_hi")))
-    sync(k, "k", float(c6.number_input("prominence k (× slope noise)", value=float(k.k), key="w_k_k")))
-    sync(k, "upturn_level", float(c7.number_input("upturn below (×Rn)", value=float(k.upturn_level), key="w_k_ul")))
-    kch = st.selectbox("Channel", list(A.curves), format_func=lambda c: names[c], key="w_k_ch")
-    ev = st.plotly_chart(theme=None, figure_or_data=pv.curves_figure(A, kch, S.plot["normalized"], S.plot["logy"], True, False,
-                                          S.plot.get("hidden_curves", []), None, True, True),
-                         key="kink_plot", on_select="rerun", selection_mode=("points",))
-    sel = [(p.get("customdata"), p.get("x")) for p in (ev.selection.points if ev and ev.selection else [])
-           if p.get("customdata")]
-    sel = [(c[0] if isinstance(c, (list, tuple)) else c, x) for c, x in sel]
-    if st.button(f"Add kink at selected point ({len(sel)})", disabled=not sel, key="add_kink"):
-        for cid, x in sel:
+                                            key="w_k_ord", help=KH["sg_order"])))
+    sync(k, "r_lo_frac", float(c4.number_input("R window from (×Rn)", value=float(k.r_lo_frac), format="%.3f",
+                                               key="w_k_lo", help=KH["r_lo_frac"])))
+    sync(k, "r_hi_frac", float(c5.number_input("R window to (×Rn)", value=float(k.r_hi_frac), format="%.3f",
+                                               key="w_k_hi", help=KH["r_hi_frac"])))
+    sync(k, "k", float(c6.number_input("dip depth k (× slope noise)", value=float(k.k), key="w_k_k", help=KH["k"])))
+    sync(k, "upturn_level", float(c7.number_input("upturn below (×Rn)", value=float(k.upturn_level), key="w_k_ul",
+                                                  help=KH["upturn_level"])))
+    sync(k, "upturn_k", float(c8.number_input("upturn rise (× R noise)", value=float(k.upturn_k), key="w_k_uk",
+                                              help=KH["upturn_k"])))
+    with st.popover("ℹ How kinks and upturns are found"):
+        st.markdown(
+            "1. Each curve is put on an even grid and smoothed with a Savitzky–Golay filter (**S-G window**, "
+            "**S-G order**), which also gives the slope dR/dT (or dR/dH).\n"
+            "2. A **kink** is a dip in that slope, i.e. a place where R briefly rises more slowly. It counts if the "
+            "dip is deeper than **k × slope noise** and R there lies inside the **R window** (blue band on the "
+            "plot). Positive slope at the dip: *shoulder*; negative: *upturn-kink*.\n"
+            "3. An **upturn** is a minimum of R followed by a rise on cooling, searched below the **upturn** level "
+            "(pink dotted line); the rise must exceed **upturn rise × R noise**.\n\n"
+            "Open *dR/dT of one curve* below to see the slope, its noise and why a kink was or was not found.")
+
+    def remove_kinks(ids) -> None:
+        ids = set(ids)
+        man = {i for i in ids if "|manual|" in i}
+        k.added = [a for a in k.added if f"{a['channel']}|{a['curve_id']}|manual|{float(a['x']):.4f}" not in man]
+        k.deleted = sorted(set(k.deleted) | (ids - man))
+        k.excluded = [e for e in k.excluded if e not in ids]
+
+    def per_curve(points) -> list:
+        """One position per curve: the middle of the points selected on it (a box over several
+        points of a curve then adds one kink, not one per point)."""
+        by = {}
+        for cid, x in points:
+            by.setdefault(cid, []).append(float(x))
+        return [(cid, float(np.median(xs))) for cid, xs in by.items()]
+
+    def add_kinks(points) -> None:
+        for cid, x in per_curve(points):
             k.added.append({"channel": kch, "curve_id": cid, "x": float(x)})
+
+    def parse_sel(ev):
+        pts = [(p.get("customdata"), p.get("x")) for p in (ev.selection.points if ev and ev.selection else [])
+               if p.get("customdata")]
+        curve_pts = [(c[1], x) for c, x in pts if isinstance(c, (list, tuple)) and c[0] == "curve"]
+        kink_ids = [c[1] for c, _ in pts if isinstance(c, (list, tuple)) and c[0] == "kink"]
+        return curve_pts, sorted(set(kink_ids))
+
+    def near_kinks(points) -> list:
+        """Kinks within two point spacings of a clicked curve point (on the same curve): a click on
+        a kink marker usually lands on the curve point under it."""
+        kk = A.kinks[A.kinks["channel"] == kch]
+        out = []
+        for cid, x in points:
+            c = next((c for c in A.curves[kch] if c.id == cid), None)
+            if c is None or len(c.x) < 2:
+                continue
+            steps = np.diff(np.sort(c.x))
+            dx = float(np.median(steps[steps > 0])) if (steps > 0).any() else 0.0
+            m = kk[(kk["curve_id"] == cid) & ((kk["x"] - float(x)).abs() <= 2 * dx)]
+            out += m["kink_id"].tolist()
+        return out
+
+    def bump() -> None:
+        ss.kgen = ss.get("kgen", 0) + 1
         ss.dirty = True
+
+    c1, c2 = st.columns([1, 3])
+    kch = c1.selectbox("Channel", list(A.curves), format_func=lambda c: names[c], key="w_k_ch")
+    show_win = c2.checkbox("Show the kink search window and upturn level", True, key="w_k_showwin")
+    st.caption("Click a data point on a curve, or a kink marker (× used, grey open × not used), to select it; "
+               "shift+click selects more. For an area, pick Box or Lasso select in the plot toolbar. "
+               "Double-click the plot to clear the selection.")
+    ev = st.plotly_chart(theme=None, figure_or_data=pv.curves_figure(
+        A, kch, S.plot["normalized"], S.plot["logy"], True, False, S.plot.get("hidden_curves", []), None, True, True,
+        markers=True, kink_window=(k.r_lo_frac, k.r_hi_frac) if show_win else None,
+        upturn_level=k.upturn_level if show_win else None),
+        key=f"kink_plot_{ss.get('kgen', 0)}", on_select="rerun", selection_mode=("points", "box", "lasso"))
+    curve_pts, sel_kinks = parse_sel(ev)
+    sel_kinks = sorted(set(sel_kinks) | set(near_kinks(curve_pts)))
+    b1, b2, b3, b4 = st.columns(4)
+    n_add = len(per_curve(curve_pts))
+    if b1.button(f"Add kink ({n_add} curve{'s' if n_add != 1 else ''})", disabled=not curve_pts, key="add_kink",
+                 type="primary",
+                 help="For a kink the search missed: click the point on the curve where it is (a box adds one "
+                      "kink per curve, at the middle of the points selected on it)"):
+        add_kinks(curve_pts)
+        bump()
+    if b2.button(f"Use selected kinks ({len(sel_kinks)})", disabled=not sel_kinks, key="use_k",
+                 help="Use as H–T points (criterion 'kink') in the H–T diagram and fits"):
+        k.excluded = [e for e in k.excluded if e not in set(sel_kinks)]
+        bump()
+    if b3.button(f"Don't use selected kinks ({len(sel_kinks)})", disabled=not sel_kinks, key="unuse_k",
+                 help="Keep them listed and drawn (grey), but leave them out of the H–T diagram and fits"):
+        k.excluded = sorted(set(k.excluded) | set(sel_kinks))
+        bump()
+    if b4.button(f"Delete selected kinks ({len(sel_kinks)})", disabled=not sel_kinks, key="del_k",
+                 help="Remove false detections (and hand-added kinks) completely"):
+        remove_kinks(sel_kinks)
+        bump()
+
+    with st.expander("dR/dT of one curve: what the search sees, and click to add a kink"):
+        cids = [c.id for c in A.curves[kch]]
+        dcid = st.selectbox("Curve", cids, key=f"w_k_dcurve_{kch}_{FK}")
+        curve = next(c for c in A.curves[kch] if c.id == dcid)
+        diag = kinks_mod.diagnostics(curve, A.rn[kch][dcid].value, k)
+        if diag is None:
+            st.info("Too few points on this curve for the derivative.")
+        else:
+            kc = A.kinks[(A.kinks["channel"] == kch) & (A.kinks["curve_id"] == dcid) & (A.kinks["type"] != "upturn")]
+            ev2 = st.plotly_chart(theme=None, figure_or_data=pv.derivative_figure(diag, kc, A.kind, dcid),
+                                  key=f"deriv_plot_{ss.get('kgen', 0)}", on_select="rerun",
+                                  selection_mode=("points", "box"))
+            st.caption("Kinks are dips of the slope inside the blue band. If a dip is real but not found, lower k, "
+                       "change the R window or the S-G window, or click the dip and add it by hand.")
+            d_pts, d_kinks = parse_sel(ev2)
+            d_kinks = sorted(set(d_kinks) | set(near_kinks(d_pts)))
+            c1, c2, c3 = st.columns([1, 1, 1])
+            if c1.button("Add kink at the selected point", disabled=not d_pts, key="add_kink_d"):
+                add_kinks(d_pts)
+                bump()
+            unit = "K" if A.kind == "RT" else "T"
+            xin = c2.number_input(f"or type the position ({unit})", value=float(diag["x"][int(np.argmax(diag["dR"]))]),
+                                  format="%.4f", key=f"w_k_xin_{dcid}")
+            if c3.button("Add kink at this position", key="add_kink_x"):
+                add_kinks([(dcid, xin)])
+                bump()
+
     kt = A.kinks[A.kinks["channel"] == kch].copy()
     kt.insert(0, "delete", False)
-    st.caption("Kinks (shoulder: slope > 0; upturn-kink: slope < 0) and upturns (onset = R minimum, peak = R maximum). "
-               "Tick 'delete' to remove false detections.")
-    ed = st.data_editor(kt, hide_index=True, disabled=[c for c in kt.columns if c != "delete"], key=f"w_k_tab_{kch}_{FK}")
+    kt.insert(0, "use", kt.pop("used").astype(bool))
+    st.caption("Kinks (shoulder: slope > 0; upturn-kink: slope < 0; manual: added by hand) and upturns "
+               "(onset = R minimum, peak = R maximum). **use**: include this kink as an H–T point (criterion "
+               "'kink') in the H–T diagram and fits. **delete**: remove a false detection.")
+    ed = st.data_editor(kt, hide_index=True, disabled=[c for c in kt.columns if c not in ("use", "delete")],
+                        key=f"w_k_tab_{kch}_{FK}_{ss.get('kgen', 0)}")
+    changed_use = ed.loc[ed["use"] != kt["use"], ["kink_id", "use"]]
+    if len(changed_use):
+        off = set(changed_use.loc[~changed_use["use"], "kink_id"])
+        on = set(changed_use.loc[changed_use["use"], "kink_id"])
+        k.excluded = sorted((set(k.excluded) | off) - on)
+        bump()
     to_del = ed.loc[ed["delete"], "kink_id"].tolist()
     if to_del:
-        man = set(ed.loc[ed["delete"] & ed["manual"], "kink_id"])
-        k.added = [a for a in k.added if not any(
-            kid.startswith(f"{a['channel']}|{a['curve_id']}|manual|{float(a['x']):.4f}") for kid in man)]
-        k.deleted = sorted(set(k.deleted) | (set(to_del) - man))
-        ss.dirty = True
-    if k.deleted and st.button(f"Restore deleted detections ({len(k.deleted)})", key="restore_k"):
+        remove_kinks(to_del)
+        bump()
+    c1, c2 = st.columns(2)
+    if k.deleted and c1.button(f"Restore deleted detections ({len(k.deleted)})", key="restore_k"):
         k.deleted = []
-        ss.dirty = True
+        bump()
+    if k.excluded and c2.button(f"Use all kinks again ({len(k.excluded)} not used)", key="useall_k"):
+        k.excluded = []
+        bump()
     save_widget("Kinks and upturns, all channels (CSV)", lambda: A.kinks.to_csv(index=False), f"{tag}_kinks.csv",
                 "kinks")
     st.subheader("Artefact flags")

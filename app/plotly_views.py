@@ -12,6 +12,9 @@ from hc2.plotting import OKABE_ITO, discrete_colors
 SOURCE_SYMBOL = {"RT": "circle", "RH": "square"}
 CHANNEL_OPEN = ["", "-open", "-dot", "-open-dot"]
 DASHES = ["solid", "dash", "dashdot", "dot", "longdash", "longdashdot"]
+# A click selects the point under the cursor (shift+click adds more). Box and lasso are in the
+# toolbar: in plotly's "select" drag mode a plain click clears the selection instead.
+CLICK_SELECT = dict(clickmode="event+select", dragmode="zoom")
 LAYOUT = dict(template="simple_white", margin=dict(l=60, r=20, t=30, b=50), height=480,
               legend=dict(font=dict(size=11)))
 
@@ -25,7 +28,11 @@ def _stepped_scale(colors: list[str]):
 
 
 def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True, show_levels=True,
-                  hidden=(), branches=None, show_kinks=True, show_artefacts=True):
+                  hidden=(), branches=None, show_kinks=True, show_artefacts=True, markers=False, kink_window=None,
+                  upturn_level=None):
+    """R(x) of one channel. ``markers``: draw the data points (so they can be clicked or box
+    selected). ``kink_window`` (lo, hi) and ``upturn_level``: fractions of Rn, drawn as the
+    band where kinks are searched and the level below which upturns are searched."""
     curves = [c for c in a.curves[channel] if c.id not in set(hidden) and (not branches or c.branch in branches)]
     fig = go.Figure()
     if not curves:
@@ -39,9 +46,13 @@ def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True,
         rn = a.rn[channel][c.id].value
         y = c.R[m] / rn if normalized else c.R[m]
         dash = "solid" if c.branch.startswith(("cool", "up+", "down-", "sym-inc")) else "dash"
-        fig.add_trace(go.Scattergl(x=c.x[m], y=y, mode="lines", line=dict(color=hexc[c.setpoint], width=1.5, dash=dash),
+        # SVG traces when points are to be clicked: a single click does not select WebGL points
+        trace = go.Scatter if markers else go.Scattergl
+        fig.add_trace(trace(x=c.x[m], y=y, mode="lines+markers" if markers else "lines",
+                                   line=dict(color=hexc[c.setpoint], width=1.5, dash=dash),
+                                   marker=dict(size=4, color=hexc[c.setpoint]),
                                    name=f"{c.setpoint:g} {unit} {c.branch}",
-                                   customdata=np.array([[c.id]] * int(m.sum())),
+                                   customdata=np.array([["curve", c.id]] * int(m.sum())),
                                    hovertemplate="%{x:.4g}, %{y:.4g}<extra>" + c.id + "</extra>"))
         if show_levels:
             row = crit[(crit["channel"] == channel) & (crit["curve_id"] == c.id)]
@@ -60,13 +71,19 @@ def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True,
                                          hovertemplate="%{text}: %{x:.4g}<extra>" + c.id + "</extra>"))
     if show_kinks and len(a.kinks):
         k = a.kinks[(a.kinks["channel"] == channel) & (~a.kinks["curve_id"].isin(set(hidden)))]
-        if len(k):
-            rn = np.array([a.rn[channel][cid].value for cid in k["curve_id"]])
-            fig.add_trace(go.Scatter(x=k["x"], y=k["R"] / rn if normalized else k["R"], mode="markers",
-                                     marker=dict(symbol=["triangle-down" if t == "upturn" else "x" for t in k["type"]],
-                                                 size=9, color="black"),
-                                     text=k["type"] + " " + k["curve_id"], name="kinks / upturns",
-                                     hovertemplate="%{text}<br>%{x:.4g}, %{y:.4g}<extra></extra>"))
+        if "used" not in k:
+            k = k.assign(used=True)
+        for used, part in k.groupby(k["used"].astype(bool)):
+            rn = np.array([a.rn[channel][cid].value for cid in part["curve_id"]])
+            sym = ["triangle-down" if t == "upturn" else "x" for t in part["type"]]
+            fig.add_trace(go.Scatter(
+                x=part["x"], y=part["R"] / rn if normalized else part["R"], mode="markers",
+                marker=dict(symbol=sym if used else [s_ + "-open" for s_ in sym], size=11 if used else 10,
+                            color="black" if used else "#999999", line=dict(width=1.5, color="#999999")),
+                customdata=np.array([["kink", kid] for kid in part["kink_id"]]),
+                text=part["type"] + " " + part["curve_id"] + ("" if used else " (not used)"),
+                name="kinks / upturns" if used else "not used",
+                hovertemplate="%{text}<br>%{x:.4g}, %{y:.4g}<extra></extra>"))
     if show_artefacts and len(a.artefacts):
         r = a.artefacts[(a.artefacts["channel"] == channel) & (~a.artefacts["curve_id"].isin(set(hidden)))]
         if len(r):
@@ -75,6 +92,20 @@ def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True,
                                      marker=dict(symbol="line-ns", size=12, line=dict(width=2, color="#D55E00")),
                                      text=r["type"] + ": " + r["detail"], name="artefact flags",
                                      hovertemplate="%{text}<extra></extra>"))
+    if markers:
+        # kink markers first: a click on a kink that sits on a data point then selects the kink
+        is_kink = [t.name in ("kinks / upturns", "not used") for t in fig.data]
+        fig.data = tuple(t for t, k_ in zip(fig.data, is_kink) if k_) + tuple(
+            t for t, k_ in zip(fig.data, is_kink) if not k_)
+    if kink_window is not None or upturn_level is not None:
+        rn_ch = float(np.median([a.rn[channel][c.id].value for c in curves]))
+        scale = 1.0 if normalized else rn_ch
+        if kink_window is not None:
+            fig.add_hrect(y0=kink_window[0] * scale, y1=kink_window[1] * scale, fillcolor="#56B4E9", opacity=0.12,
+                          line_width=0, annotation_text="kink search window", annotation_position="top left")
+        if upturn_level is not None:
+            fig.add_hline(y=upturn_level * scale, line=dict(dash="dot", color="#CC79A7", width=1),
+                          annotation_text="upturn search below", annotation_position="bottom right")
     # discrete colour bar, one bin per setpoint
     cols = [hexc[v] for v in vals]
     lo, hi = (vals[0] - 0.5, vals[0] + 0.5) if len(vals) == 1 else (vals[0], vals[-1])
@@ -85,6 +116,8 @@ def curves_figure(a, channel: str, normalized=False, logy=False, hide_hold=True,
     fig.update_layout(**LAYOUT, showlegend=False,
                       xaxis_title="T (K)" if a.kind == "RT" else "μ0H (T)",
                       yaxis_title="R/Rn" if normalized else "R (Ω)")
+    if markers:
+        fig.update_layout(**CLICK_SELECT)
     if logy:
         fig.update_yaxes(type="log")
     return fig
@@ -153,7 +186,7 @@ def fit_figure(points: pd.DataFrame, used: np.ndarray, previews: list, results: 
         if hp < 1.6 * hmax:
             fig.add_hline(y=hp, line=dict(dash="dot", color="gray"), annotation_text="H_P",
                           annotation_position="top left")
-    fig.update_layout(**LAYOUT, xaxis_title="T (K)", yaxis_title="μ0Hc2 (T)", dragmode="select")
+    fig.update_layout(**LAYOUT, xaxis_title="T (K)", yaxis_title="μ0Hc2 (T)", **CLICK_SELECT)
     fig.update_xaxes(rangemode="tozero")
     fig.update_yaxes(rangemode="tozero")
     return fig
@@ -186,4 +219,34 @@ def gamma_figure(aniso: dict):
     g = aniso["gamma_T"]
     fig = go.Figure(go.Scatter(x=g["T"], y=g["gamma"], mode="lines", line=dict(color=OKABE_ITO[0])))
     fig.update_layout(**{**LAYOUT, "height": 300}, xaxis_title="T (K)", yaxis_title="γ = Hc2∥ / Hc2⊥")
+    return fig
+
+
+def derivative_figure(diag: dict, kinks: pd.DataFrame, kind: str, curve_id: str):
+    """The kink search for one curve: dR/dx (clickable) with the resistance window shaded and
+    the kinks found; a kink is a dip of dR/dx deeper than ``min_dip``."""
+    xl = "T (K)" if kind == "RT" else "μ0H (T)"
+    fig = go.Figure()
+    if diag.get("x_window"):
+        fig.add_vrect(x0=diag["x_window"][0], x1=diag["x_window"][1], fillcolor="#56B4E9", opacity=0.12,
+                      line_width=0, annotation_text="R inside the window", annotation_position="top left")
+    x, dR = diag["x"], diag["dR"]
+    fig.add_trace(go.Scatter(x=x, y=dR, mode="lines+markers", line=dict(color="#0072B2", width=1.5),
+                               marker=dict(size=4, color="#0072B2"), name="dR/d" + ("T" if kind == "RT" else "H"),
+                               customdata=np.array([["curve", curve_id]] * len(x)),
+                               hovertemplate="%{x:.4g}, %{y:.4g}<extra>click to add a kink here</extra>"))
+    if len(kinks):
+        for used, part in kinks.groupby(kinks["used"].astype(bool)):
+            y = np.interp(part["x"], x, dR)
+            fig.add_trace(go.Scatter(x=part["x"], y=y, mode="markers",
+                                     marker=dict(symbol="x" if used else "x-open", size=12,
+                                                 color="black" if used else "#999999"),
+                                     customdata=np.array([["kink", kid] for kid in part["kink_id"]]),
+                                     text=part["type"], name="found" if used else "not used",
+                                     hovertemplate="%{text}<br>%{x:.4g}<extra></extra>"))
+    unit = "Ω/K" if kind == "RT" else "Ω/T"
+    fig.update_layout(**{**LAYOUT, "height": 360}, xaxis_title=xl, yaxis_title=f"dR/d{'T' if kind == 'RT' else 'H'} ({unit})",
+                      showlegend=True, **CLICK_SELECT,
+                      title=dict(text=f"slope noise {diag['slope_noise']:.3g} {unit}; a kink needs a dip deeper than "
+                                      f"{diag['min_dip']:.3g} {unit}", font=dict(size=12)))
     return fig

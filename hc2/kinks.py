@@ -9,6 +9,9 @@ Kink    local minimum of dR/dx (a step in the slope) between two resistance boun
 Upturn  after R has dropped below a level (default 0.5 Rn): a local R minimum followed by
         a rise on cooling (on decreasing |H|). Onset = the R minimum, peak = the following
         R maximum.
+
+Each detection can be deleted, or kept but not used as an H-T point (``excluded``); missed
+kinks can be added by hand (``added``). All three are stored in the session.
 """
 from __future__ import annotations
 
@@ -22,7 +25,24 @@ from scipy.signal import find_peaks, savgol_filter
 from .blocks import Curve
 
 KINK_COLUMNS = ["kink_id", "channel", "curve_id", "source", "setpoint", "branch", "type", "x", "R", "slope",
-                "prominence", "T", "H", "x_peak", "R_peak", "manual"]
+                "prominence", "T", "H", "x_peak", "R_peak", "manual", "used"]
+
+# What each detection setting does (shown in the GUI and the README)
+KINK_PARAM_HELP = {
+    "enabled": "Run the automatic kink and upturn search.",
+    "sg_window": "Savitzky-Golay window (points, odd) used to smooth R and compute dR/dT (or dR/dH). Larger: "
+                 "less noise but broad or close kinks merge; smaller: finds sharper kinks but more false ones.",
+    "sg_order": "Polynomial order of the Savitzky-Golay filter (2 is usual). Higher keeps sharper features "
+                "but smooths less.",
+    "r_lo_frac": "Lower end of the resistance window, as a fraction of Rn: kinks with R below this are ignored "
+                 "(avoids noise near R = 0).",
+    "r_hi_frac": "Upper end of the resistance window, as a fraction of Rn: kinks with R above this are ignored "
+                 "(avoids the onset of the transition).",
+    "k": "A kink is a dip in the slope dR/dT. It must be deeper (prominence) than k times the slope noise. "
+         "Lower k finds weaker kinks but also more noise.",
+    "upturn_level": "Upturns (R rising again on cooling) are searched only where R is below this fraction of Rn.",
+    "upturn_k": "An upturn must rise by more than this many times the point-to-point R noise.",
+}
 
 
 @dataclass
@@ -36,6 +56,7 @@ class KinkSettings:
     upturn_level: float = 0.5  # fraction of Rn
     upturn_k: float = 5.0  # rise in units of the R noise
     deleted: list[str] = field(default_factory=list)  # kink ids removed by hand
+    excluded: list[str] = field(default_factory=list)  # kink ids kept in the table but not used as H-T points
     added: list[dict] = field(default_factory=list)  # {"channel", "curve_id", "x"} added by hand
 
     def to_dict(self) -> dict:
@@ -47,7 +68,7 @@ class KinkSettings:
         for k, v in (d or {}).items():
             if hasattr(s, k):
                 setattr(s, k, v)
-        s.deleted, s.added = list(s.deleted or []), list(s.added or [])
+        s.deleted, s.added, s.excluded = list(s.deleted or []), list(s.added or []), list(s.excluded or [])
         return s
 
 
@@ -122,7 +143,7 @@ def _record(curve: Curve, typ: str, x: float, R: float, slope: float, prom: floa
     return {"kink_id": kink_id(curve.channel, curve.id, typ, x), "channel": curve.channel, "curve_id": curve.id,
             "source": curve.kind, "setpoint": curve.setpoint, "branch": curve.branch, "type": typ, "x": x, "R": R,
             "slope": slope, "prominence": prom, "T": T, "H": H, "x_peak": x_peak, "R_peak": R_peak,
-            "manual": manual}
+            "manual": manual, "used": True}
 
 
 def detect(curve: Curve, rn: float, s: KinkSettings) -> list[dict]:
@@ -191,13 +212,33 @@ def detect_all(curves_by_ch: dict[str, list[Curve]], rn_values: dict[str, dict[s
             o = np.argsort(c.x)
             R, slope = float(np.interp(x, c.x[o], c.R[o])), np.nan
         rows.append(_record(c, "manual", x, R, slope, np.nan, manual=True))
+    excluded = set(s.excluded)
+    for r in rows:
+        r["used"] = r["kink_id"] not in excluded
     return pd.DataFrame(rows, columns=KINK_COLUMNS)
+
+
+def diagnostics(curve: Curve, rn: float, s: KinkSettings) -> dict | None:
+    """What the kink search sees for one curve: smoothed R and dR/dx on the uniform grid,
+    the slope noise, the dip depth needed (k x noise), the resistance window and the
+    x range where R lies inside it."""
+    d = smoothed_derivative(curve, s.sg_window, s.sg_order)
+    if d is None or not np.isfinite(rn) or rn <= 0:
+        return None
+    lo, hi = s.r_lo_frac * rn, s.r_hi_frac * rn
+    inside = (d.R >= lo) & (d.R <= hi)
+    xs = d.x[inside]
+    return {"x": d.x, "R": d.R, "dR": d.dR, "slope_noise": d.slope_noise, "min_dip": s.k * d.slope_noise,
+            "R_window": (lo, hi), "x_window": (float(xs.min()), float(xs.max())) if len(xs) else None,
+            "r_noise": d.r_noise, "upturn_R": s.upturn_level * rn}
 
 
 def kink_points(kinks: pd.DataFrame, channel_names: dict[str, str] | None = None) -> pd.DataFrame:
     """Kink positions as H-T points (criterion 'kink'), for the phase diagram and for fitting."""
     channel_names = channel_names or {}
     k = kinks[kinks["type"].isin(["shoulder", "upturn-kink", "manual"])]
+    if "used" in k:
+        k = k[k["used"].astype(bool)]
     return pd.DataFrame({
         "channel": k["channel"], "channel_name": k["channel"].map(lambda c: channel_names.get(c, c)),
         "source": k["source"], "criterion": "kink", "T": k["T"], "H": k["H"], "setpoint": k["setpoint"],

@@ -73,3 +73,40 @@ def test_temperature_overshoot():
     T = np.concatenate([np.linspace(8, 5, 31), [5.1, 5.15], np.linspace(5.0, 2, 31)])
     out = temperature_overshoot(_curve(T, T))
     assert len(out) == 1 and "2 points" in out[0]["detail"]
+
+
+def test_kink_not_used_stays_listed_but_leaves_ht_points(synth_dir):
+    from hc2.pipeline import analyse_file
+    from hc2.session import Settings
+
+    s = Settings()
+    a = analyse_file(synth_dir / "synthetic_RT.csv", s, do_fits=False)
+    k3 = a.kinks[(a.kinks["channel"] == "Ch3") & (a.kinks["type"] != "upturn")]
+    assert a.kinks["used"].all()
+    kid = k3["kink_id"].iloc[0]
+    n_kink_pts = (a.points["criterion"] == "kink").sum()
+    s.kinks.excluded = [kid]
+    s2 = Settings.from_json(s.to_json())  # the choice is kept in the session
+    assert s2.kinks.excluded == [kid]
+    b = analyse_file(synth_dir / "synthetic_RT.csv", s2, do_fits=False)
+    row = b.kinks[b.kinks["kink_id"] == kid]
+    assert len(row) == 1 and not bool(row["used"].iloc[0])
+    pts = b.points[b.points["criterion"] == "kink"]
+    assert len(pts) == n_kink_pts - 1 and kid not in set(pts["point_id"])
+
+
+def test_diagnostics_window_and_threshold(rt):
+    from hc2.kinks import KinkSettings, diagnostics
+
+    s = KinkSettings()
+    c = rt.curves["Ch3"][0]
+    rn = rt.rn["Ch3"][c.id].value
+    d = diagnostics(c, rn, s)
+    assert d["min_dip"] == pytest.approx(s.k * d["slope_noise"])
+    assert d["R_window"] == pytest.approx((s.r_lo_frac * rn, s.r_hi_frac * rn))
+    lo, hi = d["x_window"]
+    inside = (d["x"] >= lo) & (d["x"] <= hi)
+    assert np.all(d["R"][inside] >= d["R_window"][0] - 1e-9 * rn)
+    # the detected kinks of this curve lie inside the window
+    kx = rt.kinks[(rt.kinks["curve_id"] == c.id) & (rt.kinks["channel"] == "Ch3") & (rt.kinks["type"] == "shoulder")]
+    assert len(kx) and ((kx["x"] >= lo) & (kx["x"] <= hi)).all()
