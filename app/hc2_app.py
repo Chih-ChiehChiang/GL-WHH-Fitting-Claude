@@ -50,7 +50,7 @@ MODEL_KEYS = [k for k, m in MODELS.items() if m.available]
 
 def sync(obj, attr: str, value) -> None:
     """Store a widget value in the settings; rerun once at the end if anything changed."""
-    old = obj[attr] if isinstance(obj, dict) else getattr(obj, attr)
+    old = obj.get(attr) if isinstance(obj, dict) else getattr(obj, attr)
     if old != value:
         if isinstance(obj, dict):
             obj[attr] = value
@@ -100,18 +100,47 @@ def cfg_json(cfg: FitConfig) -> str:
     return json.dumps(cfg.to_dict(), sort_keys=True)
 
 
+def save_to_folder(file_name: str, data) -> Path:
+    out = Path(ss.out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    p = out / file_name
+    data = data() if callable(data) else data
+    if isinstance(data, str):
+        p.write_text(data, encoding="utf-8")
+    else:
+        p.write_bytes(data)
+    return p
+
+
+def save_widget(label: str, data, file_name: str, key: str) -> None:
+    """A download button (browser) and a 'save to the output folder' button for one file.
+
+    ``data`` may be a function, so the file is only built when a button is pressed."""
+    c1, c2 = st.columns([3, 2])
+    c1.download_button(f"⬇ {label}", data, file_name=file_name, key=f"dl_{key}", on_click="ignore",
+                       width="stretch")
+    if c2.button("💾 Save to folder", key=f"sv_{key}", width="stretch",
+                 help=f"Write {file_name} to the output folder set in the sidebar"):
+        p = save_to_folder(file_name, data)
+        st.toast(f"Saved {p}")
+
+
 def fig_downloads(make_fig, base_name: str, key: str) -> None:
-    """Render a matplotlib figure on request and offer PNG/PDF/SVG downloads."""
+    """Render a matplotlib figure on request and offer PNG/PDF/SVG downloads and saving."""
     if st.button("Render publication figure", key=f"btn_{key}"):
         ss.downloads[key] = True
     if ss.downloads.get(key):
         fig = make_fig()
         st.pyplot(fig, width="content")
-        cols = st.columns(3)
+        dpi = int(S.export.get("dpi", 400))
+        cols = st.columns(4)
         for col, fmt in zip(cols, ("png", "pdf", "svg")):
-            fig = make_fig()
-            col.download_button(f"{fmt.upper()}", ex.figure_bytes(fig, fmt, int(S.export.get("dpi", 400))),
-                                file_name=f"{base_name}.{fmt}", key=f"dl_{key}_{fmt}")
+            col.download_button(f"⬇ {fmt.upper()}", lambda fmt=fmt: ex.figure_bytes(make_fig(), fmt, dpi),
+                                file_name=f"{base_name}.{fmt}", key=f"dl_{key}_{fmt}", on_click="ignore")
+        if cols[3].button("💾 Save all formats to folder", key=f"sv_{key}"):
+            for fmt in S.export.get("formats", ["png", "pdf", "svg"]):
+                save_to_folder(f"{base_name}.{fmt}", ex.figure_bytes(make_fig(), fmt, dpi))
+            st.toast(f"Saved {base_name} to {ss.out_dir}")
 
 
 # --------------------------------------------------------------------------------------
@@ -179,6 +208,9 @@ FK = default_t  # suffix for widgets whose options depend on the file
 with st.sidebar:
     tag = st.text_input("Dataset tag (output file prefix)", S.tag or default_t, key=f"w_tag_{FK}")
     sync(S, "tag", None if tag == default_t else tag)
+    in_tmp = "tmpdir" in ss and str(path).startswith(ss.tmpdir)
+    default_out = (Path.home() / "Documents" / "hc2_output" if in_tmp else path.parent / "hc2_output") / tag
+    ss.out_dir = st.text_input("Output folder (for 💾 Save buttons)", str(default_out), key=f"w_out_{FK}_{tag}")
     st.download_button("Save session (.json)", S.to_json(), file_name=f"{tag}_session.json", key="dl_session")
 
 try:
@@ -241,6 +273,12 @@ with tabs[0]:
                    f"{res.kind_scores['field_constant_fraction']:.2f}, temperature "
                    f"{res.kind_scores['temperature_constant_fraction']:.2f}")
     st.dataframe(A.block_table, hide_index=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        save_widget("Block table (CSV)", lambda: A.block_table.to_csv(index=False), f"{tag}_blocks.csv", "blocks")
+    with c2:
+        save_widget("Raw data split per setpoint (zip)", lambda: ex.curves_zip_bytes(A),
+                    f"{tag}_curves_per_setpoint.zip", "blocks_zip")
     st.subheader("Channels")
     cols = st.columns(max(len(A.data.channels), 1))
     for col, k in zip(cols, A.data.channels):
@@ -270,6 +308,14 @@ with tabs[1]:
     fig = pv.curves_figure(A, ch, pl["normalized"], pl["logy"], pl["hide_hold"], pl["show_levels"], hidden, br,
                            show_k, show_k)
     st.plotly_chart(theme=None, figure_or_data=fig, key="curves_plot")
+    st.markdown("**Save extracted curves**")
+    c1, c2 = st.columns(2)
+    with c1:
+        save_widget(f"{names[ch]} curves (CSV)", lambda: ex.curves_table(A, ch).to_csv(index=False),
+                    f"{tag}_{ex.safe(names[ch])}_curves.csv", f"curves_csv_{ch}")
+    with c2:
+        save_widget("All channels, all curves (CSV)", lambda: ex.curves_table(A).to_csv(index=False),
+                    f"{tag}_all_curves.csv", "curves_csv_all")
     with st.expander("Publication figure"):
         sync(pl, "size", st.radio("Size", ["single", "full"], index=0 if pl.get("size") == "single" else 1,
                                   format_func=lambda s: "single column (3.5 in)" if s == "single" else "full page (7.2 in)",
@@ -366,6 +412,13 @@ with tabs[2]:
                "Fractions: first crossing on cooling (R(T)) / on increasing |H| (R(H)); "
                f"{ZERO_LABEL}: after the last point above the threshold.")
     st.dataframe(t, hide_index=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        save_widget("Criteria table (CSV)", lambda: ex.criteria_table(A).to_csv(index=False), f"{tag}_criteria.csv",
+                    "criteria")
+    with c2:
+        save_widget("Noise floors (CSV)", lambda: ex.noise_floor_table(A).to_csv(index=False),
+                    f"{tag}_noise_floors.csv", "floors")
 
 # --------------------------------------------------------------------------------------
 # 4 H-T
@@ -378,6 +431,19 @@ with tabs[3]:
     show_hp = c3.checkbox("Pauli limit", False, key="w_ht_hp")
     tc0 = float(A.points.loc[A.points["criterion"].isin(crits), "T"].max()) if len(A.points) else None
     st.plotly_chart(theme=None, figure_or_data=pv.ht_figure(A.points, crits, chans, names, tc0 if show_hp else None), key="ht_plot")
+    shown = A.points[A.points["criterion"].isin(crits) & A.points["channel"].isin(chans)]
+    st.markdown("**Save H–T points**")
+    c1, c2 = st.columns(2)
+    with c1:
+        save_widget("Shown points (CSV)", lambda: shown.to_csv(index=False), f"{tag}_HT_points_selected.csv",
+                    "ht_shown")
+    with c2:
+        save_widget("All points (CSV)", lambda: A.points.to_csv(index=False), f"{tag}_HT_points.csv", "ht_all")
+    cols = st.columns(max(len(A.curves), 1))
+    for col, c in zip(cols, A.curves):
+        with col:
+            save_widget(f"{names[c]} Origin CSV", lambda c=c: ex.origin_csv_text(A, c),
+                        f"{tag}_{ex.safe(names[c])}_HT_origin.csv", f"ht_origin_{c}")
     with st.expander("Publication figure"):
         fig_downloads(lambda: plotting.plot_ht(A.points, crits, chans, S.plot.get("size", "single"), names,
                                                tc0 if show_hp else None), f"{tag}_HT_diagram", "ht")
@@ -444,6 +510,8 @@ with tabs[4]:
     previews, results = [], []
     bjson, cjson = base_json(S), json.dumps(ctx.to_dict(), sort_keys=True)
     plot_slot = st.container()
+    fbase = f"{tag}_{ex.safe(names[fch])}_{ex.safe(fcrit)}"
+    npts = int(S.export.get("curve_points", 300))
     for i, cfg in enumerate(new_group):
         m = get_model(cfg.model)
         col = OKABE_ITO[i % len(OKABE_ITO)]
@@ -498,6 +566,16 @@ with tabs[4]:
                            f"{r.rms_T * 1e3:.3g} mK / {r.rms_H * 1e3:.3g} mT · {r.message}")
                 for wmsg in r.warnings:
                     st.warning(wmsg)
+                mb = f"{fbase}_{cfg.model}"
+                save_widget("Parameters & derived values (CSV)",
+                            lambda r=r: ex.fits_params_df([r], ctx, tag, names).to_csv(index=False),
+                            f"{mb}_parameters.csv", f"fp_{cfg.key}")
+                save_widget(f"Fit curve (CSV, {npts} points)",
+                            lambda r=r: ex.fits_curves_df([r], names, npts).to_csv(index=False),
+                            f"{mb}_curve.csv", f"fc_{cfg.key}")
+                save_widget("Points, fit values & residuals (CSV)",
+                            lambda r=r: ex.fits_residuals_df([r], names).to_csv(index=False),
+                            f"{mb}_residuals.csv", f"fr_{cfg.key}")
             else:
                 st.caption("Dotted line = preview with these values. Press Fit to fit (it then refits automatically after every change).")
             if b4.button("Reset to automatic start", key=f"reset_{cfg.key}"):
@@ -528,6 +606,31 @@ with tabs[4]:
         if results:
             st.plotly_chart(theme=None, figure_or_data=pv.residual_figure(results), key="resid_plot")
         if results:
+            fl = [r for *_, r in results]
+            with st.expander(f"Export fits ({len(fl)} model{'s' if len(fl) > 1 else ''}: curves, parameters, results)",
+                             expanded=True):
+                n_in = st.number_input("Points per fit curve (T from ~0 to Tc)", 20, 20000, npts, step=50,
+                                       key="w_curve_pts")
+                sync(S.export, "curve_points", int(n_in))
+                save_widget("Everything (zip: parameters, curves, Origin, residuals, results, figures)",
+                            lambda: ex.fits_zip_bytes(fl, ctx, fbase, names, npts,
+                                                      size=S.plot.get("size", "single"),
+                                                      formats=S.export.get("formats", ["png", "pdf", "svg"]),
+                                                      dpi=int(S.export.get("dpi", 400))),
+                            f"{fbase}_fits.zip", "fz")
+                save_widget("Fit results (text)", lambda: ex.fits_result_text(fl, names, ctx),
+                            f"{fbase}_fit_results.txt", "ft")
+                save_widget("Parameters of all models (CSV)",
+                            lambda: ex.fits_params_df(fl, ctx, tag, names).to_csv(index=False),
+                            f"{fbase}_fit_parameters.csv", "fpa")
+                save_widget("Fit curves of all models (CSV, long format)",
+                            lambda: ex.fits_curves_df(fl, names, npts).to_csv(index=False),
+                            f"{fbase}_fit_curves.csv", "fca")
+                save_widget("Points + fit curves for Origin (CSV, column pairs)",
+                            lambda: ex.fits_curves_origin_text(fl, names, npts),
+                            f"{fbase}_fit_curves_origin.csv", "fco")
+                with st.popover("Preview results text"):
+                    st.code(ex.fits_result_text(fl, names, ctx), language=None)
             with st.expander("Publication figure"):
                 fig_downloads(lambda: plotting.plot_fits([r for *_, r in results], S.plot.get("size", "single"),
                                                          channel_names=names),
@@ -598,14 +701,16 @@ with tabs[5]:
     if k.deleted and st.button(f"Restore deleted detections ({len(k.deleted)})", key="restore_k"):
         k.deleted = []
         ss.dirty = True
+    save_widget("Kinks and upturns, all channels (CSV)", lambda: A.kinks.to_csv(index=False), f"{tag}_kinks.csv",
+                "kinks")
     st.subheader("Artefact flags")
     st.dataframe(A.artefacts[A.artefacts["channel"] == kch], hide_index=True)
+    save_widget("Artefact flags, all channels (CSV)", lambda: A.artefacts.to_csv(index=False),
+                f"{tag}_artefacts.csv", "artefacts")
 
 # --------------------------------------------------------------------------------------
 # 7 export
 with tabs[6]:
-    default_out = path.parent / "hc2_output" / tag
-    out = st.text_input("Output folder", str(default_out), key="w_out")
     fmts = st.multiselect("Figure formats", ["png", "pdf", "svg"], default=S.export.get("formats", ["png", "pdf", "svg"]),
                           key="w_fmts")
     sync(S.export, "formats", fmts)
@@ -624,33 +729,41 @@ with tabs[6]:
                 full.fit_errors.append(f"{cfg.key}: {exc}")
         return full
 
-    if st.button("Write all outputs to the folder", type="primary", key="write_all"):
+    n_en = sum(c.enabled for c in S.fits)
+    st.caption(f"Output folder: `{ss.out_dir}` (change it in the sidebar). The full export fits all "
+               f"{n_en} enabled fit(s) of every channel and criterion, not only the ones shown in the Fits tab.")
+    if st.button("💾 Write all outputs to the folder", type="primary", key="write_all"):
         with st.spinner("Fitting and writing ..."):
-            files = ex.export_all(full_analysis(), out)
-        st.success(f"{len(files)} files written to {out}")
+            files = ex.export_all(full_analysis(), ss.out_dir)
+        st.success(f"{len(files)} files written to {ss.out_dir}")
     st.divider()
-    if st.button("Prepare individual downloads", key="prep_dl"):
-        full = full_analysis()
-        ss.downloads["tables"] = {
-            f"{tag}_criteria.csv": ex.criteria_table(full).to_csv(index=False),
-            f"{tag}_HT_points.csv": full.points.to_csv(index=False),
-            f"{tag}_kinks.csv": full.kinks.to_csv(index=False),
-            f"{tag}_artefacts.csv": full.artefacts.to_csv(index=False),
-            f"{tag}_fit_parameters.csv": ex.fit_params_table(full).to_csv(index=False),
-            f"{tag}_fit_curves.csv": ex.fit_curves_table(full).to_csv(index=False),
-            f"{tag}_fit_residuals.csv": ex.residuals_table(full).to_csv(index=False),
-            f"{tag}_curves_per_setpoint.zip": ex.curves_zip_bytes(full),
-            f"{tag}_report.txt": ex.report_text(full),
-            f"{tag}_session.json": S.to_json(),
-            **{f"{tag}_{ex.safe(names[c])}_origin.csv": ex.origin_csv_text(full, c) for c in full.curves},
-        }
-    tables = ss.downloads.get("tables", {})
-    cols = st.columns(3)
-    for i, (name, data) in enumerate(tables.items()):
-        cols[i % 3].download_button(name, data, file_name=name, key=f"dl_{name}")
-    if tables:
-        with st.expander("Report"):
-            st.code(tables.get(f"{tag}_report.txt", ""), language=None)
+    st.markdown("**Individual files** (built when you press a button)")
+    st.markdown("*Extracted data*")
+    save_widget("Extracted curves, all channels (CSV)", lambda: ex.curves_table(A).to_csv(index=False),
+                f"{tag}_curves.csv", "x_curves")
+    save_widget("Curves split per setpoint (zip)", lambda: ex.curves_zip_bytes(A),
+                f"{tag}_curves_per_setpoint.zip", "x_zip")
+    save_widget("Criteria table (CSV)", lambda: ex.criteria_table(A).to_csv(index=False),
+                f"{tag}_criteria.csv", "x_crit")
+    save_widget("H–T points (CSV)", lambda: A.points.to_csv(index=False), f"{tag}_HT_points.csv", "x_pts")
+    save_widget("Kinks (CSV)", lambda: A.kinks.to_csv(index=False), f"{tag}_kinks.csv", "x_kinks")
+    save_widget("Artefacts (CSV)", lambda: A.artefacts.to_csv(index=False), f"{tag}_artefacts.csv", "x_art")
+    for c in A.curves:
+        save_widget(f"Origin file, {names[c]} (CSV)", lambda c=c: ex.origin_csv_text(full_analysis(), c),
+                    f"{tag}_{ex.safe(names[c])}_origin.csv", f"x_origin_{c}")
+    st.markdown("*Fits (all enabled fits)*")
+    save_widget("Fit parameters (CSV)", lambda: ex.fit_params_table(full_analysis()).to_csv(index=False),
+                f"{tag}_fit_parameters.csv", "x_fp")
+    save_widget("Fit curves (CSV)", lambda: ex.fit_curves_table(full_analysis()).to_csv(index=False),
+                f"{tag}_fit_curves.csv", "x_fc")
+    save_widget("Fit residuals (CSV)", lambda: ex.residuals_table(full_analysis()).to_csv(index=False),
+                f"{tag}_fit_residuals.csv", "x_fr")
+    st.markdown("*Report and session*")
+    save_widget("Report (text)", lambda: ex.report_text(full_analysis()), f"{tag}_report.txt", "x_rep")
+    save_widget("Session (JSON)", lambda: S.to_json(), f"{tag}_session.json", "x_sess")
+    with st.expander("Show report"):
+        if st.button("Build report", key="x_rep_show"):
+            st.code(ex.report_text(full_analysis()), language=None)
 
 if ss.dirty:
     ss.dirty = False

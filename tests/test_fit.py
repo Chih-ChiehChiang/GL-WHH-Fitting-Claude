@@ -132,3 +132,26 @@ def test_anisotropy():
     a = anisotropy(mk(3.0, ctx_in), mk(1.0, ctx_out), d_nm=50.0)
     assert a["gamma(0)"] == pytest.approx(3.0, rel=1e-3)
     assert a["xi_perp (nm)"] == pytest.approx(a["xi_par (nm)"] / 3.0, rel=1e-3)
+
+
+def test_gl2d_out_of_plane_xi_and_warning():
+    from hc2.models import PHI0, GL2DPerp
+
+    m, ctx = GL2DPerp(), Context(orientation="out", d_nm=10.0)
+    true = {"Tc": 5.0, "xi": 8.0}
+    # mu0Hc2perp(0) = Phi0 / (2 pi xi^2)
+    assert m.hc2_zero(true, ctx) == pytest.approx(PHI0 / (2 * np.pi * (8e-9) ** 2), rel=1e-12)
+    T = np.linspace(2.0, 4.9, 10)
+    H = m.hc2(T, true, ctx)
+    assert np.allclose(m.t_of_h(H, true, ctx), T, atol=1e-9)
+    pts = pd.DataFrame({"channel": "C", "criterion": "x", "source": "RT", "T": T, "H": H,
+                        "branch": "cool", "point_id": [f"p{i}" for i in range(10)]})
+    r = fit(pts, FitConfig(channel="C", criterion="x", model="gl2d_perp"), ctx)
+    assert r.pdict["xi"] == pytest.approx(8.0, rel=1e-4)
+    assert r.pdict["Tc"] == pytest.approx(5.0, rel=1e-4)
+    assert r.derived["xi_GL(0) 2D (nm)"] == pytest.approx(8.0, rel=1e-4)
+    assert m.applicability(ctx) == ""
+    assert "out-of-plane" in m.applicability(Context(orientation="in"))
+    # thick film: the 2D form is flagged
+    r2 = fit(pts, FitConfig(channel="C", criterion="x", model="gl2d_perp"), Context(orientation="out", d_nm=100.0))
+    assert any("2D" in w for w in r2.warnings)

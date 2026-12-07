@@ -91,7 +91,8 @@ direction (`sym-inc`, `sym-dec`).
 |---|---|
 | `gl3d` | Hc2 = H0 (1 − t²)/(1 + t²) — empirical, full T range |
 | `gl_lin` | Hc2 = H0 (1 − t); out-of-plane: μ0Hc2⊥ = Φ0/(2π ξ∥²)(1 − t) |
-| `gl2d` | μ0Hc2∥ = [√12 Φ0/(2π ξ_GL(0) d)] (1 − t)^½ — Tinkham thin film, in-plane only |
+| `gl2d_perp` | μ0Hc2⊥ = Φ0/(2π ξ_GL(0)²) (1 − t) — 2D GL thin film, out-of-plane only, fitted as Tc and ξ_GL(0) |
+| `gl2d` | μ0Hc2∥ = [√12 Φ0/(2π ξ_GL(0) d)] (1 − t)^½ — 2D GL in-plane (Tinkham thin film) |
 | `gl2d_xi` | same, fitted as ξ_GL(0) with d fixed |
 | `whh` | ln(1/t) = ψ(½ + h̄/2t) − ψ(½), h̄ = (4/π²) Hc2/(S Tc), S = −dHc2/dT\|Tc; Hc2(0) = 0.693 Tc S |
 | `whh_full` | WHH with Maki α and spin–orbit λso (complex-digamma form, γ = [(αh̄)² − (λso/2)²]^½) |
@@ -109,7 +110,8 @@ R(H) points), or orthogonal distance regression (σ_T, σ_H). Every parameter ca
 free and bounded. Starting values: Tc from the lowest-field point, S from a straight line
 above a small field, H0 = S·Tc. The report gives parameters ± 1σ (covariance scaled by the
 reduced χ²), reduced χ², RMS residuals in K and T, Hc2(0), −dHc2/dT|Tc, ξ(0) = [Φ0/(2π
-μ0Hc2(0))]^½ (ξ∥ for out-of-plane), ξ_GL(0) for the 2D form with d/ξ (warning when d/ξ > 2),
+μ0Hc2(0))]^½ (ξ∥ for out-of-plane), ξ_GL(0) for the 2D forms with d/ξ (warning when d/ξ > 2,
+where the thin-film form does not apply; a model used with the wrong field orientation is also flagged),
 and μ0Hp = 1.84 T/K × Tc with Hc2(0)/Hp. A warning appears when λso is free but the data stop
 at t > 0.6. **Anisotropy**: pin an in-plane and an out-of-plane fit to get γ = Hc2∥/Hc2⊥ at
 T = 0 and γ(T), ξ∥ = [Φ0/(2π μ0Hc2⊥(0))]^½ and ξ⊥ = Φ0/(2π ξ∥ μ0Hc2∥(0)), compared with d.
@@ -139,6 +141,17 @@ residuals, and a zip with one CSV per setpoint. Also an Origin-ready CSV per cha
 name, units and comment header rows; points and fit curves as (T, H) column pairs), the
 session JSON (reproduces everything with the same data file), and a plain-text report.
 Figure sizes are single column (3.5 in) or full page (7.2 in), with the smallest font 7 pt.
+
+**Saving from the GUI.** Every table and figure has a **⬇** button (download through the
+browser) and a **💾 Save to folder** button, which writes the file to the output folder set in
+the sidebar (default `<data folder>\hc2_output\<tag>\`). Extracted data can be saved in each
+tab: block table and raw data per setpoint (Blocks), extracted curves with R/Rn (Curves),
+criteria and noise floors (Rn & criteria), H–T points and an Origin file (H–T diagram), kinks
+and artefacts. In the **Fits** tab, each fitted model has its parameters and derived values,
+its fit curve and its residuals; *Export fits* saves all shown models together: a zip
+(parameters, curves in long and Origin format, residuals, results text, figure in every
+format), the results text, and the CSV files on their own, with a chosen number of curve
+points. The **Export** tab writes everything at once, for all enabled fits.
 
 ## Layout
 

@@ -76,6 +76,7 @@ class FitResult:
     warnings: list[str]
     points: pd.DataFrame  # used + excluded points with residuals
     curve: pd.DataFrame  # dense model curve, T from ~0 to Tc
+    context: Context = field(default_factory=Context)  # orientation and d used in the fit
 
     @property
     def pdict(self) -> dict[str, float]:
@@ -283,7 +284,8 @@ def fit(points: pd.DataFrame, cfg: FitConfig, ctx: Context) -> FitResult:
         warnings.append(msg)
     return FitResult(config=cfg, params=params, errors=errors, success=success, message=message, n=n,
                      dof=max(n - len(free), 0), chi2_red=chi2, rms_T=rms_T, rms_H=rms_H, derived=derived,
-                     derived_err=derr, warnings=warnings, points=pts, curve=curve)
+                     derived_err=derr, warnings=warnings, points=pts, curve=curve,
+                     context=Context.from_dict(ctx.to_dict()))
 
 
 def model_curve(model_key: str, p: dict, ctx: Context, n: int = 300) -> pd.DataFrame:
@@ -300,6 +302,10 @@ def _derived_values(model, p: dict, ctx: Context) -> dict[str, float]:
     if model.key in ("gl2d", "gl2d_xi"):
         h0 = model._h0(p, ctx)
         xi = xi_gl_2d(h0, ctx.d_nm)
+        out["xi_GL(0) 2D (nm)"] = xi
+        out["d/xi"] = ctx.d_nm / xi if xi else np.nan
+    elif model.key == "gl2d_perp":
+        xi = float(p["xi"])
         out["xi_GL(0) 2D (nm)"] = xi
         out["d/xi"] = ctx.d_nm / xi if xi else np.nan
     else:
@@ -331,9 +337,9 @@ def derived_quantities(model, p, ctx, free, names, cov) -> tuple[dict, dict]:
             if np.all(np.isfinite(g)):
                 errs[key] = float(np.sqrt(max(g @ cov @ g, 0.0)))
     warnings = []
-    if model.key in ("gl2d", "gl2d_xi"):
+    if model.key in ("gl2d", "gl2d_xi", "gl2d_perp"):
         if np.isfinite(vals.get("d/xi", np.nan)) and vals["d/xi"] > D_OVER_XI_WARN:
-            warnings.append(f"d/xi = {vals['d/xi']:.2g}: the 2D (Tinkham) form is not applicable when d >> xi")
+            warnings.append(f"d/xi = {vals['d/xi']:.2g}: the 2D (thin-film) form is not applicable when d >> xi")
     vals["_warnings"] = warnings
     return vals, errs
 

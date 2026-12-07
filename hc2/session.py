@@ -41,7 +41,8 @@ class Settings:
     auto_fit: dict = field(default_factory=_default_auto_fit)
     plot: dict = field(default_factory=_default_plot)
     artefacts: dict = field(default_factory=lambda: {"exc_rel_tol": 0.01, "t_tol": 0.02})
-    export: dict = field(default_factory=lambda: {"formats": ["png", "pdf", "svg"], "dpi": 400})
+    export: dict = field(default_factory=lambda: {"formats": ["png", "pdf", "svg"], "dpi": 400,
+                                                              "curve_points": 300})
 
     def rn_for(self, channel: str) -> RnSettings:
         return self.rn.get(channel, self.rn_default)

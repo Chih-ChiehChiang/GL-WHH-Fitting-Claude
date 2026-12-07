@@ -6,6 +6,7 @@ gl3d      Hc2 = H0 (1 - t^2)/(1 + t^2)                          (empirical, full
 gl_lin    Hc2 = H0 (1 - t);  out-of-plane: H0 = Phi0/(2 pi xi_par^2)
 gl2d      Hc2,par = H0 (1 - t)^1/2,  H0 = sqrt(12) Phi0/(2 pi xi_GL d)   (in-plane only)
 gl2d_xi   same, parametrised by xi_GL(0) with the film thickness d fixed
+gl2d_perp Hc2,perp = Phi0/(2 pi xi_GL(0)^2) (1 - t)  (2D film, out-of-plane only; fitted as xi)
 angular   Tinkham angular formula (stub, needs angle-dependent data)
 whh       WHH orbital limit (alpha = lambda_so = 0):
               ln(1/t) = psi(1/2 + hb/2t) - psi(1/2)
@@ -169,7 +170,7 @@ class GLLinear(Model):
 
 class GL2D(Model):
     key = "gl2d"
-    name = "2D GL (Tinkham thin film)"
+    name = "2D GL in-plane (Tinkham)"
     latex = (r"\mu_0H_{c2\parallel}(T)=H_0\,(1-t)^{1/2},\quad "
              r"H_0=\frac{\sqrt{12}\,\Phi_0}{2\pi\,\xi_{GL}(0)\,d}")
     orientations = ("in",)
@@ -200,7 +201,7 @@ class GL2D(Model):
 
 class GL2DXi(GL2D):
     key = "gl2d_xi"
-    name = "2D GL (Tinkham), xi and d"
+    name = "2D GL in-plane (ξ, d)"
     latex = (r"\mu_0H_{c2\parallel}(T)=\frac{\sqrt{12}\,\Phi_0}{2\pi\,\xi_{GL}(0)\,d}\,(1-t)^{1/2},"
              r"\ d\ \mathrm{fixed}")
     param_names = ("Tc", "xi")
@@ -213,6 +214,41 @@ class GL2DXi(GL2D):
 
     def _h0(self, p, ctx):
         return np.sqrt(12) * PHI0 / (2 * np.pi * p["xi"] * 1e-9 * ctx.d_nm * 1e-9)
+
+
+class GL2DPerp(GLLinear):
+    """2D GL thin film in a perpendicular field, fitted directly in terms of xi_GL(0).
+
+    Same T dependence as the linear GL form; the prefactor is the flux quantum over the
+    in-plane coherence area, so xi_GL(0) is a fit parameter with its own uncertainty.
+    """
+
+    key = "gl2d_perp"
+    name = "2D GL out-of-plane (ξ)"
+    latex = r"\mu_0H_{c2\perp}(T)=\frac{\Phi_0}{2\pi\,\xi_{GL}(0)^2}\,(1-t),\quad t=T/T_c"
+    orientations = ("out",)
+    param_names = ("Tc", "xi")
+
+    def default_params(self, Tc, S, ctx, Hmax=None):
+        H0 = max(S * Tc, 1e-3)
+        xi = np.sqrt(PHI0 / (2 * np.pi * H0)) * 1e9
+        return [Param("Tc", Tc, 0.0, 3 * Tc, unit="K", label="T_c"),
+                Param("xi", xi, 1e-3, np.inf, unit="nm", label=r"\xi_{GL}(0)")]
+
+    def _h0(self, p, ctx):
+        return PHI0 / (2 * np.pi * (p["xi"] * 1e-9) ** 2)
+
+    def hc2(self, T, p, ctx):
+        return super().hc2(T, {"Tc": p["Tc"], "H0": self._h0(p, ctx)}, ctx)
+
+    def t_of_h(self, H, p, ctx):
+        return super().t_of_h(H, {"Tc": p["Tc"], "H0": self._h0(p, ctx)}, ctx)
+
+    def hc2_zero(self, p, ctx):
+        return float(self._h0(p, ctx))
+
+    def slope_at_tc(self, p, ctx):
+        return float(self._h0(p, ctx) / p["Tc"])
 
 
 class Angular(Model):
@@ -381,7 +417,8 @@ class WHHFull(WHH):
         return float(p.get("alpha", 0.0)), float(p.get("lso", 0.0))
 
 
-MODELS: dict[str, Model] = {m.key: m for m in (GL3D(), GLLinear(), GL2D(), GL2DXi(), Angular(), WHH(), WHHFull())}
+MODELS: dict[str, Model] = {m.key: m for m in (GL3D(), GLLinear(), GL2DPerp(), GL2D(), GL2DXi(), Angular(), WHH(),
+                                                   WHHFull())}
 
 
 def get_model(key: str) -> Model:

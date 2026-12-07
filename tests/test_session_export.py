@@ -72,3 +72,27 @@ def test_batch_cli(synth_dir, tmp_path):
     assert subdirs == ["synthetic_RH", "synthetic_RT_csv", "synthetic_RT_dat"]
     for d in out.iterdir():
         assert (d / f"{d.name}_report.txt").exists()
+
+
+def test_fit_export_helpers(rt):
+    import io
+    import zipfile
+
+    from hc2.export import (curves_table, fits_curves_df, fits_curves_origin_text, fits_params_df,
+                            fits_result_text, fits_zip_bytes)
+
+    fits = rt.fits[:2]
+    ctx = rt.settings.context
+    p = fits_params_df(fits, ctx, rt.tag)
+    assert len(p) == 2
+    c = fits_curves_df(fits, n_points=50)
+    assert len(c) == 100 and {"T (K)", "H (T)", "model", "criterion", "channel"} <= set(c.columns)
+    lines = fits_curves_origin_text(fits, n_points=50).splitlines()
+    assert "T fit" in lines[0] and set(lines[1].split(",")) == {"K", "T"}
+    txt = fits_result_text(fits, ctx=ctx)
+    assert "reduced chi2" in txt and "Tc" in txt
+    z = zipfile.ZipFile(io.BytesIO(fits_zip_bytes(fits, ctx, "s", n_points=50, formats=("png",))))
+    assert set(z.namelist()) == {"s_fit_parameters.csv", "s_fit_curves.csv", "s_fit_curves_origin.csv",
+                                 "s_fit_residuals.csv", "s_fit_results.txt", "s_fits.png"}
+    ct = curves_table(rt, "Ch2")
+    assert len(ct) > 0 and np.allclose(ct["R/Rn"], ct["R (Ohm)"] / ct["Rn (Ohm)"])

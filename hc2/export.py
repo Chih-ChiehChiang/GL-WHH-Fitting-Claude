@@ -16,6 +16,8 @@ import pandas as pd
 
 from . import plotting
 from .criteria import ZERO_LABEL
+from .fit import model_curve
+from .models import Context, get_model
 from .pipeline import Analysis
 
 FORMATS = ("png", "pdf", "svg")
@@ -46,29 +48,177 @@ def figure_bytes(fig, fmt: str = "png", dpi: int = 400) -> bytes:
 # tables
 
 
-def fit_params_table(a: Analysis) -> pd.DataFrame:
-    return pd.DataFrame([f.row(a.settings.context, a.tag) for f in a.fits])
+# --- fit results (usable for any list of FitResult, e.g. the fits shown in the GUI) ----
 
 
-def fit_curves_table(a: Analysis) -> pd.DataFrame:
+def _curve(f, n_points: int | None) -> pd.DataFrame:
+    """The fit curve from T ~ 0 to Tc; recomputed on ``n_points`` points if given."""
+    if n_points and n_points != len(f.curve):
+        return model_curve(f.config.model, f.pdict, f.context, int(n_points))
+    return f.curve
+
+
+def _fit_label(f, names: dict | None) -> str:
+    names = names or {}
+    return f"{names.get(f.config.channel, f.config.channel)} {f.config.criterion} {f.config.model}"
+
+
+def fits_params_df(fits: list, ctx: Context, tag: str = "", names: dict | None = None) -> pd.DataFrame:
+    """One row per fit: parameters with 1-sigma errors and fixed flags, fit statistics,
+    derived quantities (Hc2(0), slope, coherence lengths, Hc2(0)/Hp) and warnings."""
+    names = names or {}
+    rows = []
+    for f in fits:
+        r = f.row(ctx, tag)
+        r["channel name"] = names.get(f.config.channel, f.config.channel)
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def fits_curves_df(fits: list, names: dict | None = None, n_points: int | None = None) -> pd.DataFrame:
+    """Fit curves in long format: channel, criterion, model, T (K), H (T)."""
+    names = names or {}
     parts = []
-    for f in a.fits:
-        c = f.curve.copy()
+    for f in fits:
+        c = _curve(f, n_points).copy()
         c.insert(0, "model", f.config.model)
         c.insert(0, "criterion", f.config.criterion)
-        c.insert(0, "channel", a.channel_name(f.config.channel))
+        c.insert(0, "channel", names.get(f.config.channel, f.config.channel))
         parts.append(c.rename(columns={"T": "T (K)", "H": "H (T)"}))
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
 
 
-def residuals_table(a: Analysis) -> pd.DataFrame:
+def fits_curves_origin_text(fits: list, names: dict | None = None, n_points: int | None = None,
+                            with_points: bool = True) -> str:
+    """Origin-ready CSV: (T, H) column pairs for the fitted points and every fit curve,
+    with long-name, unit and comment header rows."""
+    cols: list[tuple[str, str, str, np.ndarray]] = []
+    seen = set()
+    for f in fits:
+        lab = _fit_label(f, names)
+        key = (f.config.channel, f.config.criterion, f.config.source)
+        if with_points and key not in seen:
+            seen.add(key)
+            u = f.points[f.points["used"]].sort_values("H")
+            pl = f"{(names or {}).get(f.config.channel, f.config.channel)} {f.config.criterion} points"
+            cols += [(f"T {pl}", "K", "data", u["T"].to_numpy()), (f"H {pl}", "T", "data", u["H"].to_numpy())]
+        c = _curve(f, n_points)
+        cols += [(f"T fit {lab}", "K", "fit", c["T"].to_numpy()), (f"H fit {lab}", "T", "fit", c["H"].to_numpy())]
+    return _origin_text(cols)
+
+
+def fits_residuals_df(fits: list, names: dict | None = None) -> pd.DataFrame:
+    """Every point of every fit (used and excluded) with T_fit, H_fit and residuals."""
+    names = names or {}
     parts = []
-    for f in a.fits:
+    for f in fits:
         p = f.points.copy()
         p.insert(0, "model", f.config.model)
         p.insert(0, "fit criterion", f.config.criterion)
+        p.insert(0, "fit channel", names.get(f.config.channel, f.config.channel))
         parts.append(p)
     return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def fits_result_text(fits: list, names: dict | None = None, ctx: Context | None = None) -> str:
+    """Human-readable fit results: parameters ± 1 sigma, statistics, derived values, warnings."""
+    L = []
+    if ctx is not None:
+        L.append(f"sample: {ctx.sample or '-'}   orientation: "
+                 f"{'in-plane (H || film)' if ctx.orientation == 'in' else 'out-of-plane (H perp film)'}   "
+                 f"d = {ctx.d_nm:g} nm")
+    for f in fits:
+        cfg = f.config
+        m = get_model(cfg.model)
+        rng = ", ".join(f"{k} = {v:g}" for k, v in (("H min", cfg.Hmin), ("H max", cfg.Hmax), ("T min", cfg.Tmin),
+                                                     ("T max", cfg.Tmax)) if v is not None)
+        L.append("")
+        L.append(f"[{_fit_label(f, names)}]  {m.name}, least squares on {cfg.mode}, points from {cfg.source}"
+                 + (f", range {rng}" if rng else "") + (f", {len(cfg.excluded)} excluded" if cfg.excluded else ""))
+        L.append(f"  n = {f.n}, dof = {f.dof}, reduced chi2 = {f.chi2_red:.4g}, RMS residual "
+                 f"{f.rms_T * 1e3:.4g} mK / {f.rms_H * 1e3:.4g} mT, converged = {f.success}")
+        for p in f.params:
+            e = f.errors.get(p.name, np.nan)
+            L.append(f"  {p.name:6s} = {p.value:.6g} ± {e:.2g} {p.unit}{'  (fixed)' if p.fixed else ''}")
+        for k, v in f.derived.items():
+            e = f.derived_err.get(k)
+            L.append(f"  {k} = {v:.6g}" + (f" ± {e:.2g}" if e is not None and np.isfinite(e) else ""))
+        for w in f.warnings:
+            L.append(f"  ! {w}")
+    return "\n".join(L).lstrip("\n") + "\n"
+
+
+def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None, n_points: int | None = None,
+                   figures: bool = True, size: str = "single", formats=FORMATS, dpi: int = 400) -> bytes:
+    """Everything about a set of fits in one zip: parameters, curves (long and Origin),
+    residuals, the text result and the fit figure."""
+    buf = io.BytesIO()
+    pre = safe(tag)
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(f"{pre}_fit_parameters.csv", fits_params_df(fits, ctx, tag, names).to_csv(index=False))
+        z.writestr(f"{pre}_fit_curves.csv", fits_curves_df(fits, names, n_points).to_csv(index=False))
+        z.writestr(f"{pre}_fit_curves_origin.csv", fits_curves_origin_text(fits, names, n_points))
+        z.writestr(f"{pre}_fit_residuals.csv", fits_residuals_df(fits, names).to_csv(index=False))
+        z.writestr(f"{pre}_fit_results.txt", fits_result_text(fits, names, ctx))
+        if figures and fits:
+            for fmt in formats:
+                z.writestr(f"{pre}_fits.{fmt}",
+                           figure_bytes(plotting.plot_fits(fits, size=size, channel_names=names), fmt, dpi))
+    return buf.getvalue()
+
+
+def _origin_text(cols: list[tuple[str, str, str, np.ndarray]]) -> str:
+    n = max((len(c[3]) for c in cols), default=0)
+    out = io.StringIO()
+    w = csv.writer(out, lineterminator="\n")
+    w.writerow([c[0] for c in cols])  # long name
+    w.writerow([c[1] for c in cols])  # units
+    w.writerow([c[2] for c in cols])  # comments
+    for i in range(n):
+        w.writerow(["" if i >= len(c[3]) or not np.isfinite(c[3][i]) else f"{c[3][i]:.7g}" for c in cols])
+    return out.getvalue()
+
+
+# --- whole analysis ---------------------------------------------------------------------
+
+
+def curves_table(a: Analysis, channel: str | None = None, drop_hold: bool = False) -> pd.DataFrame:
+    """Extracted curves in long format (one row per point): channel, curve, branch, sweep
+    variable, measured fixed variable, R, Rn at that point, R/Rn and the base-T hold flag."""
+    parts = []
+    for ch, curves in a.curves.items():
+        if channel is not None and ch != channel:
+            continue
+        for c in curves:
+            m = c.analysis_mask(drop_hold=drop_hold)
+            rn = a.rn[ch][c.id].profile[m]
+            d = {"channel": a.channel_name(ch), "curve_id": c.id, "setpoint": c.setpoint, "branch": c.branch}
+            if a.kind == "RT":
+                d.update({"T (K)": c.x[m], "H (T)": c.fixed[m]})
+            else:
+                d.update({"|H| (T)": c.x[m], "H (T)": c.signed_h[m] if c.signed_h is not None else c.x[m],
+                          "T (K)": c.fixed[m]})
+            d.update({"R (Ohm)": c.R[m], "Rn (Ohm)": rn, "R/Rn": c.R[m] / rn, "base-T hold": c.hold[m]})
+            parts.append(pd.DataFrame(d))
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
+def noise_floor_table(a: Analysis) -> pd.DataFrame:
+    return pd.DataFrame([{"channel": a.channel_name(k), "threshold (Ohm)": f.threshold, "mean (Ohm)": f.mean,
+                          "sd (Ohm)": f.sd, "n": f.n, "source": f.source,
+                          "k": a.settings.criteria.zero.k} for k, f in a.floors.items()])
+
+
+def fit_params_table(a: Analysis) -> pd.DataFrame:
+    return fits_params_df(a.fits, a.settings.context, a.tag, a.channel_names)
+
+
+def fit_curves_table(a: Analysis) -> pd.DataFrame:
+    return fits_curves_df(a.fits, a.channel_names)
+
+
+def residuals_table(a: Analysis) -> pd.DataFrame:
+    return fits_residuals_df(a.fits, a.channel_names)
 
 
 def criteria_table(a: Analysis) -> pd.DataFrame:
@@ -165,18 +315,8 @@ def report_text(a: Analysis) -> str:
         L.append(f"  {r['channel_name']} {r['curve_id']}: {r['flags']}")
     L.append("")
     L.append("Fits:")
-    for f in a.fits:
-        cfg = f.config
-        L.append(f"  [{a.channel_name(cfg.channel)} | {cfg.criterion} | {cfg.model} | fit on {cfg.mode}] "
-                 f"n={f.n}, chi2_red={f.chi2_red:.3g}, rms T={f.rms_T * 1e3:.2f} mK, success={f.success}")
-        for p in f.params:
-            e = f.errors.get(p.name, np.nan)
-            L.append(f"      {p.name:6s} = {p.value:.5g} ± {e:.2g} {p.unit}{' (fixed)' if p.fixed else ''}")
-        for k, v in f.derived.items():
-            e = f.derived_err.get(k)
-            L.append(f"      {k} = {v:.5g}" + (f" ± {e:.2g}" if e is not None and np.isfinite(e) else ""))
-        for x in f.warnings:
-            L.append(f"      ! {x}")
+    if a.fits:
+        L += ["  " + line if line else "" for line in fits_result_text(a.fits, a.channel_names).splitlines()]
     L.append("")
     n_k = (a.kinks["type"] != "upturn").sum() if len(a.kinks) else 0
     n_u = (a.kinks["type"] == "upturn").sum() if len(a.kinks) else 0
