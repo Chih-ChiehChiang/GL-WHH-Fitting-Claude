@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# measurement data and outputs: never commit real data
+*.csv
+*.dat
+*.zip
+hc2_output/
+
+# local tool settings
+.claude/

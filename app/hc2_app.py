@@ -1,0 +1,657 @@
+"""Streamlit GUI for the hc2 package (localhost only, no network calls).
+
+Run:  python -m hc2 gui      (or: streamlit run app/hc2_app.py)
+"""
+from __future__ import annotations
+
+import copy
+import json
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import streamlit as st  # noqa: E402
+
+import plotly_views as pv  # noqa: E402
+from hc2 import export as ex  # noqa: E402
+from hc2 import plotting  # noqa: E402
+from hc2.criteria import ZERO_LABEL, abs_label, frac_label  # noqa: E402
+from hc2.fit import FitConfig, anisotropy, auto_params, fit, select_points  # noqa: E402
+from hc2.io import default_tag, list_data_files  # noqa: E402
+from hc2.models import MODELS, Context, Param, get_model  # noqa: E402
+from hc2.normal import RN_METHODS, RnSettings  # noqa: E402
+from hc2.pipeline import Analysis, analyse_file, fit_configs  # noqa: E402
+from hc2.plotting import OKABE_ITO  # noqa: E402
+from hc2.session import Settings  # noqa: E402
+
+st.set_page_config(page_title="Hc2 analysis", layout="wide")
+ss = st.session_state
+if "settings" not in ss:
+    ss.settings = Settings()
+ss.setdefault("dirty", False)
+ss.setdefault("fit_live", set())  # fits refitted automatically after the first Fit press
+ss.setdefault("pins", [])
+ss.setdefault("downloads", {})
+S: Settings = ss.settings
+
+COMMON_FRACTIONS = [0.9, 0.8, 0.5, 0.1, 0.01]
+MODEL_KEYS = [k for k, m in MODELS.items() if m.available]
+
+
+# --------------------------------------------------------------------------------------
+# helpers
+
+
+def sync(obj, attr: str, value) -> None:
+    """Store a widget value in the settings; rerun once at the end if anything changed."""
+    old = obj[attr] if isinstance(obj, dict) else getattr(obj, attr)
+    if old != value:
+        if isinstance(obj, dict):
+            obj[attr] = value
+        else:
+            setattr(obj, attr, value)
+        ss.dirty = True
+
+
+def reset_widgets() -> None:
+    for k in list(ss.keys()):
+        if isinstance(k, str) and k.startswith("w_"):
+            del ss[k]
+
+
+def parse_floats(text: str) -> list[float]:
+    out = []
+    for part in text.replace(";", ",").split(","):
+        part = part.strip()
+        if part:
+            try:
+                out.append(float(part))
+            except ValueError:
+                st.warning(f"ignored '{part}' (not a number)")
+    return out
+
+
+def base_json(s: Settings) -> str:
+    d = s.to_dict()
+    for k in ("fits", "plot", "export", "auto_fit", "context", "tag"):
+        d.pop(k, None)
+    return json.dumps(d, sort_keys=True)
+
+
+@st.cache_data(show_spinner="Analysing ...", max_entries=6)
+def base_analysis(path: str, mtime: float, settings_json: str) -> Analysis:
+    s = Settings.from_dict(json.loads(settings_json))
+    return analyse_file(path, s, do_fits=False)
+
+
+@st.cache_data(show_spinner="Fitting ...", max_entries=512)
+def fit_cached(path: str, mtime: float, settings_json: str, cfg_json: str, ctx_json: str):
+    a = base_analysis(path, mtime, settings_json)
+    return fit(a.points, FitConfig.from_dict(json.loads(cfg_json)), Context.from_dict(json.loads(ctx_json)))
+
+
+def cfg_json(cfg: FitConfig) -> str:
+    return json.dumps(cfg.to_dict(), sort_keys=True)
+
+
+def fig_downloads(make_fig, base_name: str, key: str) -> None:
+    """Render a matplotlib figure on request and offer PNG/PDF/SVG downloads."""
+    if st.button("Render publication figure", key=f"btn_{key}"):
+        ss.downloads[key] = True
+    if ss.downloads.get(key):
+        fig = make_fig()
+        st.pyplot(fig, width="content")
+        cols = st.columns(3)
+        for col, fmt in zip(cols, ("png", "pdf", "svg")):
+            fig = make_fig()
+            col.download_button(f"{fmt.upper()}", ex.figure_bytes(fig, fmt, int(S.export.get("dpi", 400))),
+                                file_name=f"{base_name}.{fmt}", key=f"dl_{key}_{fmt}")
+
+
+# --------------------------------------------------------------------------------------
+# sidebar: data, session, sample
+
+with st.sidebar:
+    st.header("Data")
+    src = st.radio("Source", ["Path on this computer", "Upload a file"], key="d_src", horizontal=True)
+    path: Path | None = None
+    if src.startswith("Path"):
+        p = st.text_input("File or folder", key="d_path", placeholder=r"D:\data\film1")
+        if p:
+            P = Path(p.strip().strip('"'))
+            if P.is_dir():
+                files = list_data_files(P)
+                if files:
+                    name = st.selectbox("File", [f.name for f in files], key="d_file")
+                    path = P / name
+                else:
+                    st.error("No .csv or .dat files in this folder.")
+            elif P.is_file():
+                path = P
+            else:
+                st.error("Path not found.")
+    else:
+        up = st.file_uploader("PPMS .csv or .dat", type=["csv", "dat"], key="d_upload")
+        if up is not None:
+            tmp = Path(ss.setdefault("tmpdir", tempfile.mkdtemp(prefix="hc2_")))
+            path = tmp / up.name
+            data = up.getvalue()
+            if not path.exists() or path.stat().st_size != len(data):
+                path.write_bytes(data)
+
+    st.header("Session")
+    sess = st.file_uploader("Load session (.json)", type=["json"], key="d_session")
+    if sess is not None and ss.get("sess_loaded") != (sess.name, sess.size):
+        ss.settings = Settings.from_json(sess.getvalue().decode("utf-8"))
+        ss.sess_loaded = (sess.name, sess.size)
+        ss.fit_live = set()
+        reset_widgets()
+        st.rerun()
+
+    st.header("Sample")
+    sync(S.context, "sample", st.text_input("Sample name", S.context.sample, key="w_sample"))
+    sync(S.context, "orientation",
+         st.radio("Field orientation", ["out", "in"], index=0 if S.context.orientation == "out" else 1,
+                  format_func=lambda o: "out-of-plane (H ⊥ film)" if o == "out" else "in-plane (H ∥ film)",
+                  key="w_orient"))
+    sync(S.context, "d_nm", float(st.number_input("Film thickness d (nm)", min_value=0.1, value=float(S.context.d_nm),
+                                                  key="w_d")))
+
+if path is None:
+    st.title("Hc2 analysis")
+    st.info("Choose a PPMS data file in the sidebar (a path on this computer, or upload). "
+            "Everything runs locally; no data leave this computer.")
+    st.stop()
+
+mtime = path.stat().st_mtime
+default_t = default_tag(path)
+if ss.get("current_path") != str(path):  # new file: tag from its name, fresh per-file widgets
+    if ss.get("current_path") is not None:
+        S.tag = None
+    ss.current_path = str(path)
+FK = default_t  # suffix for widgets whose options depend on the file
+with st.sidebar:
+    tag = st.text_input("Dataset tag (output file prefix)", S.tag or default_t, key=f"w_tag_{FK}")
+    sync(S, "tag", None if tag == default_t else tag)
+    st.download_button("Save session (.json)", S.to_json(), file_name=f"{tag}_session.json", key="dl_session")
+
+try:
+    A = base_analysis(str(path), mtime, base_json(S))
+except Exception as exc:
+    st.error(f"Could not analyse {path.name}: {exc}")
+    st.stop()
+
+A.settings = S
+names = {k: S.channel_names.get(k) or k for k in A.data.channels}
+unit_x = "K" if A.kind == "RT" else "T"
+st.title(f"{tag}")
+st.caption(f"{path} · {'R(T) at fixed fields' if A.kind == 'RT' else 'R(H) at fixed temperatures'} · "
+           f"{len(A.blocks.blocks)} blocks · channels: {', '.join(names.values())}")
+for w in A.warnings():
+    st.warning(w)
+
+tabs = st.tabs(["1 Blocks", "2 Curves", "3 Rn & criteria", "4 H–T diagram", "5 Fits", "6 Kinks & artefacts",
+                "7 Export"])
+
+# --------------------------------------------------------------------------------------
+# 1 blocks
+with tabs[0]:
+    b = S.blocks
+    c1, c2, c3, c4 = st.columns(4)
+    sync(b, "kind", c1.selectbox("File type", ["auto", "RT", "RH"], index=["auto", "RT", "RH"].index(b.kind),
+                                 key="w_kind"))
+    sync(b, "field_step_oe", c2.number_input("Field step (Oe), empty = auto", value=b.field_step_oe, min_value=0.0,
+                                             key="w_fstep"))
+    sync(b, "field_tol_oe", float(c3.number_input("Field tolerance (Oe)", value=float(b.field_tol_oe), min_value=0.0,
+                                                  key="w_ftol")))
+    sync(b, "min_points", int(c4.number_input("Min points per block", value=int(b.min_points), min_value=2,
+                                              key="w_minpts")))
+    c1, c2, c3, c4 = st.columns(4)
+    sync(b, "temp_step_k", c1.number_input("Temperature step (K), empty = auto", value=b.temp_step_k, min_value=0.0,
+                                           key="w_tstep"))
+    sync(b, "temp_tol_k", float(c2.number_input("Temperature tolerance (K)", value=float(b.temp_tol_k), min_value=0.0,
+                                                step=0.01, key="w_ttol")))
+    sync(b, "hold_tol_k", float(c3.number_input("Base-T hold: |T − T_end| < (K)", value=float(b.hold_tol_k),
+                                                step=0.01, key="w_holdtol")))
+    sync(b, "hold_min_points", int(c4.number_input("Base-T hold: min points", value=int(b.hold_min_points),
+                                                   min_value=2, key="w_holdmin")))
+    c1, c2, c3, _ = st.columns(4)
+    sync(b, "branch_delta_k", float(c1.number_input("R(T): reversal starting a new branch (K)",
+                                                    value=float(b.branch_delta_k), step=0.05, key="w_bdk")))
+    sync(b, "branch_delta_oe", float(c2.number_input("R(H): reversal starting a new branch (Oe)",
+                                                     value=float(b.branch_delta_oe), key="w_bdo")))
+    sync(b, "symmetrize", c3.checkbox("R(H): symmetrise [R(+H)+R(−H)]/2", value=b.symmetrize, key="w_sym"))
+
+    res = A.blocks
+    st.markdown(f"**Detected:** {'R(T) at fixed fields' if res.kind == 'RT' else 'R(H) at fixed temperatures'}, "
+                f"step {res.step * (1e4 if res.kind == 'RT' else 1):g} {'Oe' if res.kind == 'RT' else 'K'}, "
+                f"{len(res.blocks)} blocks, {len(res.setpoints)} distinct setpoints, {res.n_transit} transit rows.")
+    if res.count_ok:
+        st.success("Number of contiguous blocks = number of distinct setpoints.")
+    else:
+        st.error("Number of blocks differs from the number of distinct setpoints: check step/tolerance.")
+    if res.kind_scores:
+        st.caption("Type detection: fraction of points in long constant runs — field "
+                   f"{res.kind_scores['field_constant_fraction']:.2f}, temperature "
+                   f"{res.kind_scores['temperature_constant_fraction']:.2f}")
+    st.dataframe(A.block_table, hide_index=True)
+    st.subheader("Channels")
+    cols = st.columns(max(len(A.data.channels), 1))
+    for col, k in zip(cols, A.data.channels):
+        nm = col.text_input(f"{k} ({A.data.channels[k].r_col})", names[k], key=f"w_name_{k}")
+        if nm != names[k]:
+            S.channel_names[k] = nm
+            ss.dirty = True
+
+# --------------------------------------------------------------------------------------
+# 2 curves
+with tabs[1]:
+    pl = S.plot
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    ch = c1.selectbox("Channel", list(A.curves), format_func=lambda k: names[k], key="w_curves_ch")
+    sync(pl, "logy", c2.checkbox("log R", pl.get("logy", False), key="w_logy"))
+    sync(pl, "normalized", c3.checkbox("R/Rn", pl.get("normalized", False), key="w_norm"))
+    sync(pl, "hide_hold", c4.checkbox("hide base-T hold", pl.get("hide_hold", True), key="w_hidehold"))
+    sync(pl, "show_levels", c5.checkbox("criterion markers", pl.get("show_levels", True), key="w_levels"))
+    show_k = c6.checkbox("kinks & artefacts", True, key="w_showk")
+    all_br = sorted({c.branch for c in A.curves[ch]})
+    br = st.multiselect("Branches", all_br, default=all_br, key=f"w_br_{ch}_{FK}")
+    ids = [c.id for c in A.curves[ch]]
+    hidden = st.multiselect("Hide curves", ids, default=[i for i in pl.get("hidden_curves", []) if i in ids],
+                            key=f"w_hidden_{ch}_{FK}")
+    other_hidden = [i for i in pl.get("hidden_curves", []) if i not in ids]
+    sync(pl, "hidden_curves", other_hidden + hidden)
+    fig = pv.curves_figure(A, ch, pl["normalized"], pl["logy"], pl["hide_hold"], pl["show_levels"], hidden, br,
+                           show_k, show_k)
+    st.plotly_chart(theme=None, figure_or_data=fig, key="curves_plot")
+    with st.expander("Publication figure"):
+        sync(pl, "size", st.radio("Size", ["single", "full"], index=0 if pl.get("size") == "single" else 1,
+                                  format_func=lambda s: "single column (3.5 in)" if s == "single" else "full page (7.2 in)",
+                                  horizontal=True, key="w_size"))
+        fig_downloads(lambda: plotting.plot_curves(A, ch, pl["size"], pl["normalized"], pl["logy"], pl["hide_hold"],
+                                                   pl["show_levels"], hidden, br, show_k, show_k),
+                      f"{tag}_{ex.safe(names[ch])}_R{'T' if A.kind == 'RT' else 'H'}", f"curves_{ch}")
+
+# --------------------------------------------------------------------------------------
+# 3 Rn and criteria
+with tabs[2]:
+    left, right = st.columns([1, 1])
+    with left:
+        st.subheader("Normal-state resistance Rn")
+        rch = st.selectbox("Channel", list(A.curves), format_func=lambda k: names[k], key="w_rn_ch")
+        cur = S.rn.get(rch, S.rn_default)
+        method = st.selectbox("Method", RN_METHODS, index=RN_METHODS.index(cur.method), key=f"w_rn_m_{rch}",
+                              format_func={"first": "R at the first point of each sweep",
+                                           "window_mean": "mean R in a window",
+                                           "window_linear": "linear fit in a window, extrapolated",
+                                           "manual": "value typed in"}.get)
+        new = RnSettings.from_dict(cur.to_dict())
+        new.method = method
+        if method in ("window_mean", "window_linear"):
+            w = cur.window or ((6.5, 8.0) if A.kind == "RT" else (7.0, 9.0))
+            c1, c2 = st.columns(2)
+            lo = c1.number_input(f"window from ({unit_x})", value=float(w[0]), key=f"w_rn_lo_{rch}")
+            hi = c2.number_input(f"window to ({unit_x})", value=float(w[1]), key=f"w_rn_hi_{rch}")
+            new.window = (float(lo), float(hi))
+        if method == "manual":
+            v = st.number_input("Rn for the channel (Ω)", value=cur.manual_value, key=f"w_rn_v_{rch}")
+            new.manual_value = None if v is None else float(v)
+            per = pd.DataFrame({"curve": [c.id for c in A.curves[rch]],
+                                "Rn (Ω)": [cur.manual_per_curve.get(c.id, np.nan) for c in A.curves[rch]]})
+            ed = st.data_editor(per, hide_index=True, disabled=["curve"], key=f"w_rn_per_{rch}")
+            new.manual_per_curve = {r["curve"]: float(r["Rn (Ω)"]) for _, r in ed.iterrows()
+                                    if pd.notna(r["Rn (Ω)"])}
+        c1, c2 = st.columns(2)
+        new.rounding_span = float(c1.number_input(f"rounding check span ({unit_x})", value=float(cur.rounding_span),
+                                                  key=f"w_rn_rs_{rch}"))
+        new.rounding_frac = float(c2.number_input("max change in span (fraction of Rn)", value=float(cur.rounding_frac),
+                                                  step=0.005, format="%.3f", key=f"w_rn_rf_{rch}"))
+        if new.to_dict() != cur.to_dict():
+            S.rn[rch] = new
+            ss.dirty = True
+        if st.button("Use these Rn settings for all channels", key="w_rn_all"):
+            S.rn_default = RnSettings.from_dict(new.to_dict())
+            S.rn = {}
+            ss.dirty = True
+
+    with right:
+        st.subheader("Criteria")
+        cr = S.criteria
+        cols = st.columns(len(COMMON_FRACTIONS))
+        fr = []
+        for col, f in zip(cols, COMMON_FRACTIONS):
+            if col.checkbox(frac_label(f), f in cr.fractions, key=f"w_frac_{f}"):
+                fr.append(f)
+        extra = st.text_input("Other fractions of Rn (comma separated)",
+                              ", ".join(f"{f:g}" for f in cr.fractions if f not in COMMON_FRACTIONS), key="w_frac_x")
+        fr += [f for f in parse_floats(extra) if 0 < f < 1 and f not in fr]
+        sync(cr, "fractions", sorted(fr, reverse=True))
+        ab = st.text_input("Absolute resistance levels (Ω, comma separated)", ", ".join(f"{a:g}" for a in cr.absolute),
+                           key="w_abs")
+        sync(cr, "absolute", parse_floats(ab))
+        z = cr.zero
+        st.markdown("**Zero resistance**")
+        c1, c2, c3 = st.columns(3)
+        sync(z, "enabled", c1.checkbox("R = 0 criterion", z.enabled, key="w_z_on"))
+        sync(z, "method", c2.selectbox("Noise floor", ["hold", "window", "absolute"],
+                                       index=["hold", "window", "absolute"].index(z.method), key="w_z_m",
+                                       format_func={"hold": "base-T hold points", "window": "low-end window",
+                                                    "absolute": "absolute threshold"}.get))
+        sync(z, "k", float(c3.number_input("k (threshold = mean + k·sd)", value=float(z.k), key="w_z_k")))
+        if z.method == "window":
+            c1, c2 = st.columns(2)
+            w = z.window or (0.0, 2.2 if A.kind == "RT" else 0.5)
+            lo = c1.number_input(f"window from ({unit_x})", value=float(w[0]), key="w_z_lo")
+            hi = c2.number_input(f"window to ({unit_x})", value=float(w[1]), key="w_z_hi")
+            sync(z, "window", (float(lo), float(hi)))
+        if z.method == "absolute":
+            v = st.number_input("threshold (Ω)", value=z.absolute, key="w_z_abs")
+            sync(z, "absolute", None if v is None else float(v))
+        fl = pd.DataFrame([{"channel": names[k], "threshold (Ω)": f.threshold, "mean (Ω)": f.mean, "sd (Ω)": f.sd,
+                            "n": f.n, "source": f.source} for k, f in A.floors.items()])
+        st.dataframe(fl, hide_index=True)
+
+    st.subheader("Results")
+    t = ex.criteria_table(A)
+    only_flag = st.checkbox("only curves with flags", False, key="w_onlyflags")
+    if only_flag:
+        t = t[t["flags"].astype(str) != ""]
+    st.caption(f"Crossings in {unit_x}; resolution = spacing of the two bracketing points. "
+               "Fractions: first crossing on cooling (R(T)) / on increasing |H| (R(H)); "
+               f"{ZERO_LABEL}: after the last point above the threshold.")
+    st.dataframe(t, hide_index=True)
+
+# --------------------------------------------------------------------------------------
+# 4 H-T
+with tabs[3]:
+    crit_opts = list(dict.fromkeys(A.points["criterion"].tolist()))
+    c1, c2, c3 = st.columns([3, 2, 1])
+    crits = c1.multiselect("Criteria", crit_opts, default=crit_opts, key=f"w_ht_crit_{FK}")
+    chans = c2.multiselect("Channels", list(A.curves), default=list(A.curves), format_func=lambda k: names[k],
+                           key="w_ht_ch")
+    show_hp = c3.checkbox("Pauli limit", False, key="w_ht_hp")
+    tc0 = float(A.points.loc[A.points["criterion"].isin(crits), "T"].max()) if len(A.points) else None
+    st.plotly_chart(theme=None, figure_or_data=pv.ht_figure(A.points, crits, chans, names, tc0 if show_hp else None), key="ht_plot")
+    with st.expander("Publication figure"):
+        fig_downloads(lambda: plotting.plot_ht(A.points, crits, chans, S.plot.get("size", "single"), names,
+                                               tc0 if show_hp else None), f"{tag}_HT_diagram", "ht")
+
+# --------------------------------------------------------------------------------------
+# 5 fits
+with tabs[4]:
+    if not S.fits and not ss.get("fits_initialised_for") == str(path):
+        S.fits = copy.deepcopy(fit_configs(A))
+        ss.fits_initialised_for = str(path)
+        ss.dirty = True
+    ctx = S.context
+    st.caption(f"Orientation: {'in-plane (H ∥ film)' if ctx.orientation == 'in' else 'out-of-plane (H ⊥ film)'}, "
+               f"d = {ctx.d_nm:g} nm (set in the sidebar).")
+    crit_opts = list(dict.fromkeys(A.points["criterion"].tolist()))
+    c1, c2, c3, c4 = st.columns(4)
+    fch = c1.selectbox("Channel", list(A.curves), format_func=lambda k: names[k], key="w_fit_ch")
+    fcrit = c2.selectbox("Criterion (points to fit)", crit_opts,
+                         index=crit_opts.index("50%Rn") if "50%Rn" in crit_opts else 0, key="w_fit_crit")
+    fsrc = c3.selectbox("Points from", ["both", "RT", "RH"], key="w_fit_src")
+    group = [f for f in S.fits if f.channel == fch and f.criterion == fcrit and f.source == fsrc]
+    g0 = group[0] if group else FitConfig(channel=fch, criterion=fcrit, model="whh", source=fsrc,
+                                          mode="T" if A.kind == "RT" else "H")
+    models = c4.multiselect("Models", MODEL_KEYS, default=[f.model for f in group] or ["whh"],
+                            format_func=lambda k: MODELS[k].name, key=f"w_fit_models_{fch}_{fcrit}_{fsrc}")
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
+    modes = ["T", "H", "ODR"]
+    mode = c1.selectbox("Least squares on", modes, index=modes.index(g0.mode), key=f"w_fit_mode_{fch}_{fcrit}_{fsrc}",
+                        format_func={"T": "temperature (H exact)", "H": "field (T exact)",
+                                     "ODR": "orthogonal distance"}.get)
+    Hmin = c2.number_input("H min (T)", value=g0.Hmin, key=f"w_fit_hmin_{fch}_{fcrit}_{fsrc}")
+    Hmax = c3.number_input("H max (T)", value=g0.Hmax, key=f"w_fit_hmax_{fch}_{fcrit}_{fsrc}")
+    Tmin = c4.number_input("T min (K)", value=g0.Tmin, key=f"w_fit_tmin_{fch}_{fcrit}_{fsrc}")
+    Tmax = c5.number_input("T max (K)", value=g0.Tmax, key=f"w_fit_tmax_{fch}_{fcrit}_{fsrc}")
+    pts_all = A.points[(A.points["channel"] == fch) & (A.points["criterion"] == fcrit)]
+    br_opts = sorted(pts_all["branch"].unique().tolist())
+    fbr = c6.multiselect("Branches", br_opts, default=g0.branches or br_opts, key=f"w_fit_br_{fch}_{fcrit}_{fsrc}")
+    sT, sH = g0.sigma_T, g0.sigma_H
+    if mode == "ODR":
+        c1, c2, _ = st.columns([1, 1, 4])
+        sT = float(c1.number_input("σ_T (K)", value=float(g0.sigma_T), format="%.4f", key=f"w_fit_sT_{fch}"))
+        sH = float(c2.number_input("σ_H (T)", value=float(g0.sigma_H), format="%.4f", key=f"w_fit_sH_{fch}"))
+
+    # rebuild the group: one config per selected model, shared options
+    new_group = []
+    excluded = list(g0.excluded)
+    for mk in models:
+        old = next((f for f in group if f.model == mk), None)
+        cfg = FitConfig(channel=fch, criterion=fcrit, model=mk, source=fsrc,
+                        branches=None if set(fbr) == set(br_opts) else list(fbr), mode=mode, sigma_T=sT, sigma_H=sH,
+                        Hmin=Hmin, Hmax=Hmax, Tmin=Tmin, Tmax=Tmax, excluded=excluded,
+                        params=None if old is None else old.params)
+        if cfg.params is None:
+            p0, use0 = select_points(A.points, cfg)
+            cfg.params = auto_params(mk, p0["T"].to_numpy()[use0], p0["H"].to_numpy()[use0], ctx)
+        new_group.append(cfg)
+    others = [f for f in S.fits if not (f.channel == fch and f.criterion == fcrit and f.source == fsrc)]
+    if [cfg_json(c) for c in new_group] != [cfg_json(c) for c in group]:
+        ss.dirty = True
+    S.fits = others + new_group  # always: later edits (exclusions, parameters) act on these objects
+
+    pts, use = select_points(A.points, new_group[0]) if new_group else (pts_all.reset_index(drop=True),
+                                                                         np.ones(len(pts_all), bool))
+    previews, results = [], []
+    bjson, cjson = base_json(S), json.dumps(ctx.to_dict(), sort_keys=True)
+    plot_slot = st.container()
+    for i, cfg in enumerate(new_group):
+        m = get_model(cfg.model)
+        col = OKABE_ITO[i % len(OKABE_ITO)]
+        with st.expander(f"{m.name}", expanded=True):
+            st.latex(m.latex)
+            w = m.applicability(ctx)
+            if w:
+                st.warning(w)
+            df = pd.DataFrame([{"parameter": p.name, "value": p.value, "fixed": p.fixed,
+                                "lower": p.lo if np.isfinite(p.lo) else None,
+                                "upper": p.hi if np.isfinite(p.hi) else None, "unit": p.unit} for p in cfg.params])
+            ekey = f"w_par_{cfg.key}_{ss.get('par_gen', 0)}"
+            ed = st.data_editor(df, hide_index=True, disabled=["parameter", "unit"], key=ekey,
+                                column_config={"value": st.column_config.NumberColumn(format="%.5g"),
+                                               "lower": st.column_config.NumberColumn(format="%.5g"),
+                                               "upper": st.column_config.NumberColumn(format="%.5g")})
+            newp = [Param(name=r["parameter"], value=float(r["value"]), fixed=bool(r["fixed"]),
+                          lo=-np.inf if pd.isna(r["lower"]) else float(r["lower"]),
+                          hi=np.inf if pd.isna(r["upper"]) else float(r["upper"]), unit=r["unit"],
+                          label=next((p.label for p in cfg.params if p.name == r["parameter"]), ""))
+                    for _, r in ed.iterrows()]
+            if [p.to_dict() for p in newp] != [p.to_dict() for p in cfg.params]:
+                cfg.params = newp
+                ss.dirty = True
+            T_, H_ = pv.preview_curve(cfg.model, {p.name: p.value for p in cfg.params}, ctx)
+            previews.append((m.name, col, T_, H_))
+            sig = (str(path), mtime, bjson, cfg_json(cfg), cjson)
+            b1, b2, b3, b4 = st.columns(4)
+            live = cfg.key in ss.fit_live
+            if b1.button("Fit" if not live else "Stop auto-refit", key=f"fit_{cfg.key}",
+                         type="primary" if not live else "secondary"):
+                (ss.fit_live.discard if live else ss.fit_live.add)(cfg.key)
+                st.rerun()
+            r = fit_cached(*sig) if live else None
+            if r is not None:
+                results.append((m.name, col, "solid", r))
+                if b2.button("Use fitted values as start", key=f"adopt_{cfg.key}"):
+                    cfg.params = [Param(**p.__dict__) for p in r.params]
+                    ss.par_gen = ss.get("par_gen", 0) + 1
+                    ss.dirty = True
+                if b3.button("Pin for anisotropy", key=f"pin_{cfg.key}"):
+                    ss.pins.append({"label": f"{tag} · {names[fch]} · {fcrit} · {m.name}",
+                                    "orientation": ctx.orientation, "d": ctx.d_nm, "result": r})
+                    st.toast("Pinned.")
+                rows = [{"parameter": p.name, "value": p.value, "± 1σ": r.errors.get(p.name, np.nan),
+                         "unit": p.unit, "fixed": p.fixed} for p in r.params]
+                st.dataframe(pd.DataFrame(rows), hide_index=True)
+                d = pd.DataFrame([{"quantity": k, "value": v, "± 1σ": r.derived_err.get(k, np.nan)}
+                                  for k, v in r.derived.items()])
+                st.dataframe(d, hide_index=True)
+                st.caption(f"n = {r.n}, dof = {r.dof}, reduced χ² = {r.chi2_red:.3g}, RMS residual "
+                           f"{r.rms_T * 1e3:.3g} mK / {r.rms_H * 1e3:.3g} mT · {r.message}")
+                for wmsg in r.warnings:
+                    st.warning(wmsg)
+            else:
+                st.caption("Dotted line = preview with these values. Press Fit to fit (it then refits automatically after every change).")
+            if b4.button("Reset to automatic start", key=f"reset_{cfg.key}"):
+                p0, use0 = select_points(A.points, cfg)
+                cfg.params = auto_params(cfg.model, p0["T"].to_numpy()[use0], p0["H"].to_numpy()[use0], ctx)
+                ss.par_gen = ss.get("par_gen", 0) + 1
+                ss.dirty = True
+
+    with plot_slot:
+        ev = st.plotly_chart(theme=None, figure_or_data=pv.fit_figure(pts, use, previews, results), key="fit_plot", on_select="rerun",
+                             selection_mode=("points", "box", "lasso"))
+        sel = [p.get("customdata") for p in (ev.selection.points if ev and ev.selection else [])
+               if p.get("customdata")]
+        c1, c2, c3, c4 = st.columns([1, 1, 1, 3])
+        if c1.button(f"Exclude selected ({len(sel)})", key="excl", disabled=not sel):
+            for cfg in new_group:
+                cfg.excluded = sorted(set(cfg.excluded) | set(sel))
+            ss.dirty = True
+        if c2.button("Include selected", key="incl", disabled=not sel):
+            for cfg in new_group:
+                cfg.excluded = sorted(set(cfg.excluded) - set(sel))
+            ss.dirty = True
+        if c3.button(f"Clear exclusions ({len(excluded)})", key="clr", disabled=not excluded):
+            for cfg in new_group:
+                cfg.excluded = []
+            ss.dirty = True
+        c4.caption("Select points with a click, box or lasso, then exclude/include them.")
+        if results:
+            st.plotly_chart(theme=None, figure_or_data=pv.residual_figure(results), key="resid_plot")
+        if results:
+            with st.expander("Publication figure"):
+                fig_downloads(lambda: plotting.plot_fits([r for *_, r in results], S.plot.get("size", "single"),
+                                                         channel_names=names),
+                              f"{tag}_{ex.safe(names[fch])}_{ex.safe(fcrit)}_fits", f"fits_{fch}_{fcrit}")
+
+    with st.expander(f"Anisotropy (pinned fits: {len(ss.pins)})"):
+        st.caption("Pin one in-plane and one out-of-plane fit of the same sample (load the other dataset, set its "
+                   "orientation in the sidebar, fit, pin).")
+        if ss.pins:
+            labels = [f"{i}: {p['label']} ({'∥' if p['orientation'] == 'in' else '⊥'})" for i, p in enumerate(ss.pins)]
+            c1, c2 = st.columns(2)
+            ip = c1.selectbox("In-plane fit (H ∥ film)", range(len(labels)), format_func=lambda i: labels[i],
+                              key="w_pin_in")
+            op = c2.selectbox("Out-of-plane fit (H ⊥ film)", range(len(labels)), format_func=lambda i: labels[i],
+                              index=min(1, len(labels) - 1), key="w_pin_out")
+            if ss.pins[ip]["orientation"] != "in" or ss.pins[op]["orientation"] != "out":
+                st.warning("Check the orientations of the selected fits.")
+            if ip != op:
+                an = anisotropy(ss.pins[ip]["result"], ss.pins[op]["result"], ss.pins[ip]["d"])
+                st.dataframe(pd.DataFrame([{k: v for k, v in an.items() if k != "gamma_T"}]), hide_index=True)
+                st.caption("ξ∥ = [Φ0/(2π μ0Hc2⊥(0))]^½,  ξ⊥ = Φ0/(2π ξ∥ μ0Hc2∥(0)); compare ξ⊥ with d.")
+                st.plotly_chart(theme=None, figure_or_data=pv.gamma_figure(an), key="gamma_plot")
+                st.download_button("γ(T) CSV", an["gamma_T"].to_csv(index=False), file_name=f"{tag}_anisotropy.csv",
+                                   key="dl_gamma")
+            if st.button("Clear pins", key="clr_pins"):
+                ss.pins = []
+                st.rerun()
+
+# --------------------------------------------------------------------------------------
+# 6 kinks and artefacts
+with tabs[5]:
+    k = S.kinks
+    c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
+    sync(k, "enabled", c1.checkbox("detect", k.enabled, key="w_k_on"))
+    sync(k, "sg_window", int(c2.number_input("S-G window (points)", value=int(k.sg_window), min_value=5, step=2,
+                                             key="w_k_win")))
+    sync(k, "sg_order", int(c3.number_input("S-G order", value=int(k.sg_order), min_value=1, max_value=5,
+                                            key="w_k_ord")))
+    sync(k, "r_lo_frac", float(c4.number_input("R lower bound (×Rn)", value=float(k.r_lo_frac), format="%.3f",
+                                               key="w_k_lo")))
+    sync(k, "r_hi_frac", float(c5.number_input("R upper bound (×Rn)", value=float(k.r_hi_frac), format="%.3f",
+                                               key="w_k_hi")))
+    sync(k, "k", float(c6.number_input("prominence k (× slope noise)", value=float(k.k), key="w_k_k")))
+    sync(k, "upturn_level", float(c7.number_input("upturn below (×Rn)", value=float(k.upturn_level), key="w_k_ul")))
+    kch = st.selectbox("Channel", list(A.curves), format_func=lambda c: names[c], key="w_k_ch")
+    ev = st.plotly_chart(theme=None, figure_or_data=pv.curves_figure(A, kch, S.plot["normalized"], S.plot["logy"], True, False,
+                                          S.plot.get("hidden_curves", []), None, True, True),
+                         key="kink_plot", on_select="rerun", selection_mode=("points",))
+    sel = [(p.get("customdata"), p.get("x")) for p in (ev.selection.points if ev and ev.selection else [])
+           if p.get("customdata")]
+    sel = [(c[0] if isinstance(c, (list, tuple)) else c, x) for c, x in sel]
+    if st.button(f"Add kink at selected point ({len(sel)})", disabled=not sel, key="add_kink"):
+        for cid, x in sel:
+            k.added.append({"channel": kch, "curve_id": cid, "x": float(x)})
+        ss.dirty = True
+    kt = A.kinks[A.kinks["channel"] == kch].copy()
+    kt.insert(0, "delete", False)
+    st.caption("Kinks (shoulder: slope > 0; upturn-kink: slope < 0) and upturns (onset = R minimum, peak = R maximum). "
+               "Tick 'delete' to remove false detections.")
+    ed = st.data_editor(kt, hide_index=True, disabled=[c for c in kt.columns if c != "delete"], key=f"w_k_tab_{kch}_{FK}")
+    to_del = ed.loc[ed["delete"], "kink_id"].tolist()
+    if to_del:
+        man = set(ed.loc[ed["delete"] & ed["manual"], "kink_id"])
+        k.added = [a for a in k.added if not any(
+            kid.startswith(f"{a['channel']}|{a['curve_id']}|manual|{float(a['x']):.4f}") for kid in man)]
+        k.deleted = sorted(set(k.deleted) | (set(to_del) - man))
+        ss.dirty = True
+    if k.deleted and st.button(f"Restore deleted detections ({len(k.deleted)})", key="restore_k"):
+        k.deleted = []
+        ss.dirty = True
+    st.subheader("Artefact flags")
+    st.dataframe(A.artefacts[A.artefacts["channel"] == kch], hide_index=True)
+
+# --------------------------------------------------------------------------------------
+# 7 export
+with tabs[6]:
+    default_out = path.parent / "hc2_output" / tag
+    out = st.text_input("Output folder", str(default_out), key="w_out")
+    fmts = st.multiselect("Figure formats", ["png", "pdf", "svg"], default=S.export.get("formats", ["png", "pdf", "svg"]),
+                          key="w_fmts")
+    sync(S.export, "formats", fmts)
+
+    def full_analysis() -> Analysis:
+        full = copy.copy(A)
+        full.settings = S
+        full.fits, full.fit_errors = [], []
+        for cfg in S.fits:
+            if not cfg.enabled:
+                continue
+            try:
+                full.fits.append(fit_cached(str(path), mtime, base_json(S), cfg_json(cfg),
+                                            json.dumps(S.context.to_dict(), sort_keys=True)))
+            except Exception as exc:
+                full.fit_errors.append(f"{cfg.key}: {exc}")
+        return full
+
+    if st.button("Write all outputs to the folder", type="primary", key="write_all"):
+        with st.spinner("Fitting and writing ..."):
+            files = ex.export_all(full_analysis(), out)
+        st.success(f"{len(files)} files written to {out}")
+    st.divider()
+    if st.button("Prepare individual downloads", key="prep_dl"):
+        full = full_analysis()
+        ss.downloads["tables"] = {
+            f"{tag}_criteria.csv": ex.criteria_table(full).to_csv(index=False),
+            f"{tag}_HT_points.csv": full.points.to_csv(index=False),
+            f"{tag}_kinks.csv": full.kinks.to_csv(index=False),
+            f"{tag}_artefacts.csv": full.artefacts.to_csv(index=False),
+            f"{tag}_fit_parameters.csv": ex.fit_params_table(full).to_csv(index=False),
+            f"{tag}_fit_curves.csv": ex.fit_curves_table(full).to_csv(index=False),
+            f"{tag}_fit_residuals.csv": ex.residuals_table(full).to_csv(index=False),
+            f"{tag}_curves_per_setpoint.zip": ex.curves_zip_bytes(full),
+            f"{tag}_report.txt": ex.report_text(full),
+            f"{tag}_session.json": S.to_json(),
+            **{f"{tag}_{ex.safe(names[c])}_origin.csv": ex.origin_csv_text(full, c) for c in full.curves},
+        }
+    tables = ss.downloads.get("tables", {})
+    cols = st.columns(3)
+    for i, (name, data) in enumerate(tables.items()):
+        cols[i % 3].download_button(name, data, file_name=name, key=f"dl_{name}")
+    if tables:
+        with st.expander("Report"):
+            st.code(tables.get(f"{tag}_report.txt", ""), language=None)
+
+if ss.dirty:
+    ss.dirty = False
+    st.rerun()

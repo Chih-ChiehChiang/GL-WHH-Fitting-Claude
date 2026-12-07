@@ -1,0 +1,13 @@
+[browser]
+gatherUsageStats = false
+serverAddress = "localhost"
+
+[server]
+address = "localhost"
+headless = true
+
+[global]
+developmentMode = false
+
+[client]
+toolbarMode = "minimal"
