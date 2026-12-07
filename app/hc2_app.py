@@ -334,7 +334,8 @@ def fits_panel(points: pd.DataFrame, channels: list, default_mode: str, fit_one,
                                                                          np.ones(len(pts_all), bool))
     previews, results = [], []
     plot_slot = st.container()
-    fbase = "_".join(dict.fromkeys([ex.safe(tag), ex.safe(names[fch]), ex.safe(fcrit)]))  # no repeated parts
+    # no repeated parts, each part capped: a long data-file name made extracted paths too long
+    fbase = "_".join(dict.fromkeys([ex.short(tag, 32), ex.short(names[fch], 16), ex.short(fcrit, 16)]))
     npts = int(S.export.get("curve_points", 300))
     for i, cfg in enumerate(new_group):
         m = get_model(cfg.model)

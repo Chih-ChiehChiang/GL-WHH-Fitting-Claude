@@ -223,7 +223,10 @@ and artefacts. In the **Fits** tab, each fitted model has its parameters and der
 its fit curve and its residuals; *Export fits* saves all shown models together: a zip
 (parameters, curves in long and Origin format, residuals, results text, figure in every
 format), the results text, and the CSV files on their own, with a chosen number of curve
-points. The **Export** tab writes everything at once, for all enabled fits.
+points. The zip is named `<tag>_<channel>_<criterion>_fits.zip`; the files inside have short
+fixed names (`fit_parameters.csv`, `fit_curves.csv`, `fit_figure.pdf`, ...) and long data-file
+names are shortened (with a short hash), so the extracted paths stay within Windows' 260-character
+limit. The **Export** tab writes everything at once, for all enabled fits.
 
 ## Layout
 

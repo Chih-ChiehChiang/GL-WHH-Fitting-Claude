@@ -47,12 +47,23 @@ def output_path(outdir: str | Path, file_name: str) -> Path:
 
 
 def default_outdir(data_path: str | Path, tag: str) -> Path:
-    """``<folder of the data file>/Exported results/<tag>``."""
-    return Path(data_path).parent / EXPORT_DIR / safe(tag)
+    """``<folder of the data file>/Exported results/<tag>`` (a long tag is shortened)."""
+    return Path(data_path).parent / EXPORT_DIR / short(tag, 40)
 
 
 def safe(s: str) -> str:
     return "".join(ch if ch.isalnum() or ch in "-_.=" else "_" for ch in str(s)).strip("_")
+
+
+def short(s: str, n: int = 40) -> str:
+    """``safe(s)`` cut to at most ``n`` characters; a cut name ends in a 6-character hash of
+    the full name so that different long names stay different (Windows paths are limited to
+    260 characters, and zip files are often extracted into a folder named after the zip)."""
+    s = safe(s)
+    if len(s) <= n:
+        return s
+    import hashlib
+    return s[: n - 7].rstrip("_.-") + "~" + hashlib.sha1(s.encode()).hexdigest()[:6]
 
 
 def save_figure(fig, base: Path, formats=FORMATS, dpi: int = 400) -> list[Path]:
@@ -228,19 +239,20 @@ def fits_zip_bytes(fits: list, ctx: Context, tag: str, names: dict | None = None
                    figures: bool = True, size: str = "single", formats=FORMATS, dpi: int = 400,
                    fig_style: dict | None = None) -> bytes:
     """Everything about a set of fits in one zip: parameters, curves (long and Origin),
-    residuals, the text result and the fit figure."""
+    residuals, the text result and the fit figure. Files inside have short fixed names
+    (fit_parameters.csv, ...): the zip's own name says which data set they belong to, and
+    repeating it inside made paths too long for Windows once the zip was extracted."""
     buf = io.BytesIO()
-    pre = safe(tag)
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr(f"{pre}_fit_parameters.csv", fits_params_df(fits, ctx, tag, names).to_csv(index=False))
-        z.writestr(f"{pre}_fit_curves.csv", fits_curves_df(fits, names, n_points).to_csv(index=False))
-        z.writestr(f"{pre}_fit_curves_origin.csv", fits_curves_origin_text(fits, names, n_points))
-        z.writestr(f"{pre}_fit_residuals.csv", fits_residuals_df(fits, names).to_csv(index=False))
-        z.writestr(f"{pre}_fit_results.txt", fits_result_text(fits, names, ctx))
-        z.writestr(f"{pre}_parameter_meanings.csv", parameter_glossary(fits).to_csv(index=False))
+        z.writestr("fit_parameters.csv", fits_params_df(fits, ctx, tag, names).to_csv(index=False))
+        z.writestr("fit_curves.csv", fits_curves_df(fits, names, n_points).to_csv(index=False))
+        z.writestr("fit_curves_origin.csv", fits_curves_origin_text(fits, names, n_points))
+        z.writestr("fit_residuals.csv", fits_residuals_df(fits, names).to_csv(index=False))
+        z.writestr("fit_results.txt", fits_result_text(fits, names, ctx))
+        z.writestr("parameter_meanings.csv", parameter_glossary(fits).to_csv(index=False))
         if figures and fits:
             for fmt in formats:
-                z.writestr(f"{pre}_fits.{fmt}",
+                z.writestr(f"fit_figure.{fmt}",
                            figure_bytes(plotting.plot_fits(fits, size=size, channel_names=names,
                                                            fig_style=fig_style), fmt, dpi))
     return buf.getvalue()
@@ -333,7 +345,8 @@ def curves_zip_bytes(a: Analysis) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in block_files(a).items():
-            z.writestr(name, data)
+            # the zip name carries the tag; inside, "H=1T.csv" keeps extracted paths short
+            z.writestr(name[len(a.tag) + 1:] if name.startswith(f"{a.tag}_") else name, data)
     return buf.getvalue()
 
 

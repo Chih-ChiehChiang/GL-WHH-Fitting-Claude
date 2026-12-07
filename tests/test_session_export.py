@@ -94,9 +94,9 @@ def test_fit_export_helpers(rt):
     txt = fits_result_text(fits, ctx=ctx)
     assert "reduced chi2" in txt and "Tc" in txt
     z = zipfile.ZipFile(io.BytesIO(fits_zip_bytes(fits, ctx, "s", n_points=50, formats=("png",))))
-    assert set(z.namelist()) == {"s_fit_parameters.csv", "s_fit_curves.csv", "s_fit_curves_origin.csv",
-                                 "s_fit_residuals.csv", "s_fit_results.txt", "s_fits.png",
-                                 "s_parameter_meanings.csv"}
+    assert set(z.namelist()) == {"fit_parameters.csv", "fit_curves.csv", "fit_curves_origin.csv",
+                                 "fit_residuals.csv", "fit_results.txt", "fit_figure.png",
+                                 "parameter_meanings.csv"}
     ct = curves_table(rt, "Ch2")
     assert len(ct) > 0 and np.allclose(ct["R/Rn"], ct["R (Ohm)"] / ct["Rn (Ohm)"])
 
@@ -117,3 +117,10 @@ def test_parameter_meanings(rt):
     for f in rt.fits:
         assert set(f.derived) <= set(DERIVED_INFO)
     assert "Parameter meanings" in fits_result_text(rt.fits)
+
+
+def test_short_names():
+    from hc2.export import short
+    assert short("abc") == "abc"
+    a, b = short("x" * 80 + "1"), short("x" * 80 + "2")
+    assert len(a) == 40 and a != b and short("x" * 80 + "1") == a
